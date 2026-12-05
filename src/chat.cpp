@@ -126,6 +126,16 @@ void Chat::appendAIToken(const char* token) {
     if (!userScrolled) scrollToBottom();
 }
 
+void Chat::setLastAIMessage(const char* text) {
+    if (!text) return;
+    if (messageCount > 0 && !messages[(messageCount - 1) % MAX_MESSAGES].isUser) {
+        Message& lastMsg = messages[(messageCount - 1) % MAX_MESSAGES];
+        lastMsg.text = text;
+        heightsDirty = true;
+    }
+    if (!userScrolled) scrollToBottom();
+}
+
 void Chat::onAIResponseComplete() {
     waitingForAI = false;
     userScrolled = false;

@@ -1,6 +1,11 @@
-# PlatformIO 编译产物
+# PlatformIO & ESP-IDF 编译产物
 .pio/
 .pio/**
+managed_components/
+sdkconfig
+sdkconfig.*
+!sdkconfig.defaults
+dependencies.lock
 
 # IDE 配置
 .vscode/

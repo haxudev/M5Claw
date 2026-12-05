@@ -21,8 +21,10 @@ else:
     mapping = {
         "wifi_ssid": "USER_WIFI_SSID",
         "wifi_pass": "USER_WIFI_PASS",
-        "mimo_api_key": "USER_MIMO_KEY",
-        "mimo_model": "USER_MIMO_MODEL",
+        "gateway_uri": "USER_GATEWAY_URI",
+        "gateway_token": "USER_GATEWAY_TOKEN",
+        "setup_code": "USER_SETUP_CODE",
+        "session_key": "USER_SESSION_KEY",
         "city": "USER_CITY",
     }
 
@@ -31,7 +33,8 @@ else:
         val = cp.get("user", ini_key, fallback="").strip()
         if val:
             flags.append(f"-D{macro_name}={quote_build_flag(val)}")
-            display = f"[{len(val)} chars]" if ("key" in ini_key or "token" in ini_key or "pass" in ini_key) else val
+            is_secret = any(k in ini_key for k in ("key", "token", "pass", "code")) and ini_key != "session_key"
+            display = f"[{len(val)} chars]" if is_secret else val
             print(f"  {ini_key} = {display}")
 
     if flags:
