@@ -13,6 +13,7 @@ public:
     void scrollDown();
 
     void appendAIToken(const char* token);
+    void setLastAIMessage(const char* text);
     void onAIResponseComplete();
     void addMessage(const String& text, bool isUser);
     void scrollToBottom();

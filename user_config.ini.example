@@ -1,13 +1,20 @@
-; Local build-time config template for M5ClawPro.
+; Local build-time config template for M5Claw (OpenClaw ESP Node).
 ; Copy to user_config.ini and keep that file uncommitted.
-; Sensitive fields are compiled into the firmware for runtime use,
-; but are not persisted back into device NVS by the firmware.
+; Sensitive fields are injected at build time for first boot and are not committed to Git.
 
 [user]
 wifi_ssid =
 wifi_pass =
 
-mimo_model = mimo-v2-omni
-mimo_api_key =
+; Target OpenClaw agent session key (default: agent:esp-agent:cardputer)
+session_key = agent:esp-agent:cardputer
+
+; Optional: OpenClaw pairing setup code (from `openclaw qr --url ws://192.168.20.50:18789 --limited --setup-code-only`)
+; Recommended to provision via serial CLI (`gateway setup-code <code>`) instead of baking into firmware.
+setup_code =
+
+; Optional: direct gateway URI + shared token (alternative to setup_code)
+gateway_uri = ws://192.168.20.50:18789
+gateway_token =
 
 city = Beijing

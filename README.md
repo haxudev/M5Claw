@@ -1,242 +1,150 @@
-# M5Claw
+# M5Claw — OpenClaw ESP Node for M5Stack Cardputer
 
-M5Claw 是一个运行在 M5Stack Cardputer 上的 AI 助手固件，围绕 `ESP32-S3 + SPIFFS + PlatformIO + Xiaomi MiMo` 构建，提供本地陪伴界面、键盘聊天、语音输入、语音播报、微信互联、天气显示、定时任务、记忆文件和技能扩展能力。
+将 **M5Stack Cardputer（ESP32-S3FN8，8MB Flash，无 PSRAM）** 作为官方 **OpenClaw ESP Node** 接入本机 OpenClaw Gateway，提供桌面陪伴、键盘对话、**双向按键语音对话（Push-to-Talk）**、远程语音播报与通知弹窗，以及红外发射能力。
 
-项目面向“可直接刷进设备并长期运行”的形态，而不是单次 Demo。仓库内已经包含固件代码、SPIFFS 数据和一键刷机脚本。
+## 架构总览
 
-## 功能概览
-
-- 本地陪伴主页：显示时间、电量、天气，并带有动态日落场景切换。
-- 键盘聊天：本地输入问题，流式显示 AI 回复。
-- 语音输入：在聊天页按住 `Fn` 录音，松开后上传音频给 MiMo 识别并生成回复。
-- TTS 播报：语音输入对应的本地回复会自动调用 MiMo TTS 播放。
-- 微信互联：支持 iLink 协议的微信机器人接入，能收发消息、扫码配对、主动推送。
-- 图片消息处理：微信发来的图片会下载到本地临时文件，并作为多模态输入交给模型。
-- 本地记忆与角色设定：通过 `SOUL.md`、`USER.md`、`MEMORY.md` 持久化人格、用户信息和长期记忆。
-- 技能系统：启动时自动加载 `data/skills/*.md`，作为额外的提示词技能。
-- 定时任务：支持创建周期任务和一次性任务，任务触发后可回推到本地或微信。
-- 心跳检查：定期读取 `HEARTBEAT.md`，发现待处理事项时自动触发 Agent。
-- 天气显示：基于 Open-Meteo 做地理解析和实时天气获取。
-- 串口配置：支持串口 CLI，也兼容 M5Burner 风格的 NVS 配置协议。
-
-## 技术栈
-
-- 硬件：M5Stack Cardputer
-- 主控：ESP32-S3
-- 固件框架：Arduino on PlatformIO
-- 主要库：
-  - `M5Cardputer`
-  - `ArduinoJson`
-  - `WebSockets`
-- 模型服务：Xiaomi MiMo
-- 天气服务：Open-Meteo
-- 文件系统：SPIFFS
-
-## 仓库结构
+本分支基于官方 [`openclaw/esp-openclaw-node`](https://github.com/openclaw/esp-openclaw-node) ESP-IDF 组件，通过 PlatformIO `pioarduino` 混合模式（`framework = arduino, espidf`，ESP-IDF 5.5 + Arduino-ESP32 3.3）保留了原 M5Claw 的 Cardputer 屏幕/键盘/音频 UI，同时移除了本地独立 Mini-Agent、MiMo 与微信轮询栈，将全部智能与工具能力交由局域网 OpenClaw Gateway 托管：
 
 ```text
-.
-├─ src/                   固件源码
-├─ data/
-│  ├─ cert/               TLS 证书包
-│  ├─ config/             人设、用户资料
-│  ├─ memory/             长期记忆
-│  └─ skills/             内置技能
-├─ flash.py               一键刷机脚本
-├─ platformio.ini         PlatformIO 构建配置
-├─ partitions.csv         分区表
+M5Stack Cardputer (ESP32-S3, 无 PSRAM, GPIO43 半双工音频)
+ ├── Node 会话 (role="node")
+ │    • Ed25519 设备身份 + Setup Code 配对 + NVS 自动重连
+ │    • 暴露命令: device.info / device.status / wifi.status
+ │               display.show / audio.speak / ir.send
+ └── Operator 会话 (role="operator", compact_gateway_responses)
+      • 按住 Fn 录音 (SPM1423 PDM 8kHz -> G.711 μ-law 流式分片)
+        └─► talk.session.create(mode="transcription") + appendAudio + close
+            └─► OpenClaw Gateway -> 本机 Qwen3-ASR (tools.media.models)
+      • 语音转写 / 键盘打字 -> chat.send -> esp-agent (流式 delta 上屏)
+      • 回复自动按句切分 -> tts.speak -> 本机 Edge-TTS (tts-local-cli)
+        └─► 8kHz μ-law WAV 流式解码至 SPIFFS -> NS4168 I2S 扬声器无缝播报
 ```
 
-## 环境要求
+### 针对 Cardputer 原版（K132）的硬件适配要点
 
-- 一台 M5Stack Cardputer
-- Python 3
-- PlatformIO CLI，或安装了 PlatformIO 的 VS Code
-- 可联网的 2.4GHz Wi-Fi
-- 小米 MiMo API Key
-- 可选：微信 iLink 机器人 `token + host`
+- **GPIO43 严格半双工仲裁**：SPM1423 麦克风 `CLK` 与 NS4168 扬声器 `LRCLK` 共用 `GPIO43`。状态机在录音前调用 `Speaker.end()` 再 `Mic.begin()`，松开按键后立刻 `Mic.end()` 再 `Speaker.begin()`，避免总线冲突。
+- **无 PSRAM 内存防线**：
+  - 上行录音采用 200ms 静态块（1600 采样 → 1600B G.711 μ-law）实时流式发送，不受 320KB SRAM 限制；
+  - 下行 TTS 在 RPC 回调中将 `audioBase64` 以 1KB 栈块流式解码直写 SPIFFS `/tmp_tts.wav`，随后用 2×2KB 静态双缓冲喂给 `Speaker.playRaw()`，零大块堆分配；
+  - 开启 `compact_gateway_responses` 与精简握手能力，并收敛 `CONFIG_ESP_OPENCLAW_NODE_MAX_INBOUND_MESSAGE_SIZE=98304`。
 
-## 快速开始
+---
 
-### 1. 安装依赖
+## 主机侧 OpenClaw 配置
 
-确保本机可以使用以下命令：
+1. **允许局域网接入并放行 Node 命令**：
+   ```bash
+   openclaw config set gateway.bind lan
+   openclaw config set gateway.nodes.commands.allow '["device.info","device.status","wifi.status","display.show","audio.speak","ir.send"]' --strict-json
+   ```
+2. **配置本机 ASR（Qwen3-ASR）**：
+   确保 `tools.media.audio.enabled: true` 且 `tools.media.models` 指向本机转写脚本（例如调用 `http://127.0.0.1:18080/v1/audio/transcriptions`，`qwen3-asr-0.6b-int8`），通过 `openclaw gateway call talk.catalog --json` 验证 `transcription.ready == true`。
+3. **配置本机 Edge-TTS（通过内置 `tts-local-cli` 输出 8kHz μ-law WAV）**：
+   创建 `/home/nuc/.openclaw/tools/edge-tts-wav.sh`（调用 `edge-tts --voice zh-CN-XiaoxiaoNeural` + `ffmpeg -ac 1 -ar 8000 -c:a pcm_mulaw -f wav`），然后配置：
+   ```bash
+   openclaw config set tts '{
+     "auto": "off",
+     "provider": "tts-local-cli",
+     "providers": {
+       "tts-local-cli": {
+         "command": "/home/nuc/.openclaw/tools/edge-tts-wav.sh",
+         "args": ["{{Text}}", "{{OutputPath}}"],
+         "outputFormat": "wav",
+         "timeoutMs": 30000
+       }
+     }
+   }' --strict-json
+   openclaw gateway restart
+   ```
+4. **绑定语音人格 Agent**：
+   默认目标会话键为 `agent:esp-agent:cardputer`（可通过串口 `set_session <sessionKey>` 或 `user_config.ini` 调整）。
 
-```powershell
-python --version
-pio --version
-```
+---
 
-如果你在 Windows 上，`python` 不可用时也可以改用 `py -3`。
+## 编译与烧录
 
-### 2. 刷写固件
+```bash
+# 方式 1：一键刷机脚本（自动扫描串口并编译上传）
+python3 flash.py
 
-推荐直接使用仓库自带脚本：
-
-```powershell
-python flash.py
-```
-
-脚本会自动完成：
-
-1. 扫描串口
-2. 擦除 Flash
-3. 编译固件
-4. 上传固件
-5. 上传 SPIFFS 数据
-
-如果你想手动执行：
-
-```powershell
+# 方式 2：手动 PlatformIO CLI
 pio run
-pio run -t upload --upload-port COMx
-pio run -t uploadfs --upload-port COMx
-```
-
-查看串口日志：
-
-```powershell
+pio run -t upload
+pio run -t uploadfs
 pio device monitor -b 115200
 ```
 
-如果上传失败，可以尝试让设备进入下载模式后重试：按住 `G0`，按一下 `RST`，再松开 `G0`。
+> 首次刷机如设备未进入下载模式：侧边开关拨到 `OFF` → 按住顶部 `G0` 按键插入 USB → 松开 `G0`。
 
-## 首次启动流程
+可选编译期默认配置：复制 `user_config.ini.example` 为 `user_config.ini` 填入 Wi-Fi 与默认参数（该文件已加入 `.gitignore`，不会提交）。
 
-设备启动后会按以下顺序初始化：
+---
 
-1. 挂载 SPIFFS
-2. 读取 NVS 配置
-3. 初始化运行时配置
-4. 初始化记忆、技能、工具、微信、定时器和 Agent
-5. 如果配置完整则自动联网，否则进入 Setup 模式
+## 配对 OpenClaw Gateway
 
-设备首次启动时会进入板载 Setup：
+1. **在 OpenClaw 主机生成有限权限配对码**（授予 `node` + `operator.read` + `operator.write` + `operator.talk`，不含 `operator.admin`）：
+   ```bash
+   openclaw qr --url ws://<你的主机局域网IP>:18789 --limited --setup-code-only
+   ```
+2. **在 Cardputer 串口监视器中配置 Wi-Fi 与配对码**：
+   ```text
+   wifi set <2.4G_WiFi_SSID> <WiFi密码>
+   gateway setup-code <上面生成的setup-code>
+   status
+   ```
+3. **在 OpenClaw 主机批准设备与节点命令**：
+   ```bash
+   openclaw devices list --json
+   openclaw devices approve <device-request-id>
+   openclaw nodes pending --json
+   openclaw nodes approve <node-request-id>
+   openclaw nodes status --json
+   ```
+4. **测试远程下发命令**：
+   ```bash
+   openclaw nodes invoke --node <node-id> --command display.show --params '{"heading":"OpenClaw","text":"Cardputer 已接入"}' --json
+   openclaw nodes invoke --node <node-id> --command audio.speak --params '{"text":"你好，设备连接成功"}' --json
+   ```
 
-- 依次输入 Wi-Fi、MiMo Key、模型名、城市
-- `Enter` 确认当前字段
-- `Del` 删除字符
-- `Tab` 跳过并进入离线模式
+---
 
-## 设备操作
+## 设备按键与串口命令
 
-### Companion 页面
-
+### Companion 主页
 - `Tab`：进入聊天页
-- `Ctrl`：进入微信状态页
-- 单独按一下 `Fn`：切换日落场景
-- `Fn + R`：清除当前 Wi-Fi 并重新进入配置
-
-### Chat 页面
-
-- 普通键盘输入：编辑消息
-- `Enter`：发送消息
-- `Del`：删除字符
-- `Tab`：向上滚动聊天记录
-- `Ctrl`：向下滚动；如果已经在底部，则返回 Companion 页面
-- `Alt`：返回 Companion 页面
-- 按住 `Fn`：开始录音
-- 松开 `Fn`：结束录音并发送语音
-- `Fn + C`：取消当前模型生成
-
-### WeChat 状态页
-
-- 从 Companion 页面按 `Ctrl` 进入
-- `Tab`：返回 Companion 页面
-- `Enter`：配对失败时重新尝试
-- 未配置时会尝试拉起二维码配对
-
-### 联网失败页
-
-- `Enter`：重试联网
+- `Ctrl`：进入 OpenClaw Node 状态页（查看 Node/Operator 连接状态、Device ID、Agent、剩余堆）
+- 轻按 `Fn`：切换日落背景
 - `Fn + R`：重设 Wi-Fi
-- `Tab`：进入离线模式
 
-## 微信功能说明
+### Chat 对话页
+- **按住 `Fn`（≥120ms）**：开始录音（按住说话，最长 25 秒）；播报中途按住 `Fn` 会立即打断播报并开始新一轮录音
+- **松开 `Fn`**：结束录音 → Qwen3-ASR 转写 → `esp-agent` 流式回复 → Edge-TTS 逐句播报
+- 普通键盘输入 + `Enter`：发送文字消息
+- `Fn + C`：立即中断当前生成或语音播报
+- `Tab` / `Ctrl`：向上 / 向下滚动（在底部按 `Ctrl` 或按 `Alt` 返回 Companion）
 
-项目内置了一个基于 iLink 协议的微信桥接层：
-
-- 支持通过二维码配对获取 `bot_token`
-- 也支持通过串口直接设置 `token` 和 `host`
-- 微信来的文字消息会进入 Agent
-- 微信来的图片会下载到 SPIFFS 临时文件后作为多模态输入
-- 模型回复会自动回发给对应用户
-- 模型也可以通过 `wechat_send` 工具主动给指定用户发消息
-
-微信轮询与语音录制/模型调用之间做了暂停和恢复处理，避免在内存紧张时互相抢占。
-
-## 内置工具
-
-Agent 在运行时可以调用这些设备侧工具：
-
-- `get_current_time`
-- `read_file`
-- `write_file`
-- `edit_file`
-- `list_dir`
-- `cron_add`
-- `cron_list`
-- `cron_remove`
-- `wechat_send`
-
-此外，MiMo 侧还启用了内置 `web_search`。
-
-## 持久化文件
-
-以下文件位于设备的 SPIFFS 中：
-
-- `data/config/SOUL.md`：助手人格与价值观
-- `data/config/USER.md`：用户资料
-- `data/memory/MEMORY.md`：长期记忆
-- `data/skills/*.md`：技能文件
-
-运行过程中还会生成：
-
-- `/sessions/*.jsonl`：按会话保存的历史消息
-- `/cron.json`：定时任务
-- `/HEARTBEAT.md`：心跳任务来源文件
-- `/tmp_voice.wav`：临时语音文件
-- `/tmp_wx_*.bin`：微信图片临时文件
-
-如果你修改了 `data/` 下的文件，需要重新执行：
-
-```powershell
-pio run -t uploadfs --upload-port COMx
-```
-
-## 串口命令
-
-串口监视器下可用：
-
+### 串口命令（115200 baud）
 ```text
 help
-set_wifi <ssid> <pass>
-set_mimo_key <key>
-set_mimo_model <model>
+status
+wifi set <ssid> [passphrase]
+gateway setup-code <setup-code>
+operator setup-code <setup-code>
+gateway token <ws://host:port> <token>
+gateway password <ws://host:port> <password>
+gateway no-auth <ws://host:port>
+gateway connect
+gateway disconnect
+set_session <sessionKey>
+set_tts <on|off>
 set_city <city>
-set_wechat <token> <host>
-show_config
+say <text>
+ask <text>
 reset_config
 reboot
 ```
 
-项目还实现了 M5Burner 兼容的 `CMD::GET / CMD::SET / CMD::LIST / CMD::INIT` 配置协议，方便图形化工具直接写入参数。
-
-## 配置建议
-
-- `SOUL.md` 用来定义设备人格，适合写风格、边界和行为原则。
-- `USER.md` 用来写用户昵称、语言偏好、时区、所在地等信息。
-- `MEMORY.md` 用来保存长期事实，例如习惯、偏好、计划。
-- `skills/*.md` 适合存放特定任务的操作指南，比如日报、天气、翻译、提醒等。
-
-## 注意事项
-
-- 本地屏幕通道在系统提示中被限制为“尽量简短”，所以本地回复通常会比微信回复短。
-- 设备离线时仍可进入 Companion 页面，但 AI、天气、微信等联网功能不可用。
-- 修改 `data/skills`、`data/config`、`data/memory` 后，仅重新上传固件不够，还需要重新上传 SPIFFS。
-- 证书文件 `data/cert/x509_crt_bundle.bin` 是 HTTPS 访问所需资源，不要删除。
-- 分区表中给 SPIFFS 分配了较大的空间，便于保存技能、记忆、会话和临时媒体文件。
-
 ## 许可证
 
-本项目使用 `GPL-3.0` 许可证，详见 [LICENSE](LICENSE)。
+固件主体沿用 `GPL-3.0`（见 `LICENSE`）；引入的官方组件 `components/esp-openclaw-node/` 遵循 `Apache-2.0`（见 `components/esp-openclaw-node/LICENSE`）。
