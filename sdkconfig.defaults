@@ -12,9 +12,11 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 # USB CDC console on ESP32-S3 native USB
 CONFIG_ESP_CONSOLE_USB_CDC=y
 
-# TLS & certificate bundle
+# TLS & certificate bundle (PSK modes required by Arduino NetworkClientSecure/ssl_client.cpp)
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_HAVE_TIME_DATE=y
+CONFIG_MBEDTLS_PSK_MODES=y
+CONFIG_MBEDTLS_KEY_EXCHANGE_PSK=y
 
 # OpenClaw Node memory-tuned limits for PSRAM-less ESP32-S3 (320KB SRAM)
 CONFIG_ESP_OPENCLAW_NODE_MAX_CAPABILITIES=12
