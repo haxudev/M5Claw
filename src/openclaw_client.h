@@ -80,7 +80,14 @@ namespace OpenClawClient {
 
     bool sendChatMessage(const char* sessionKey, const char* message, const char* idempotencyKey);
     bool abortChat(const char* sessionKey, const char* runId);
-    bool requestTtsSpeak(const char* text);
+    bool requestTtsSpeak(const char* text, unsigned slot, size_t maxAudioBytes,
+                         const char* requestId);
+    void cancelTtsRequests();
+    bool prepareTtsAudioBuffers();
+    size_t ttsAudioCapacity();
+    bool readTtsAudio(unsigned slot, size_t offset, uint8_t* output, size_t length);
+    void releaseTtsAudio(unsigned slot);
+    void releaseTtsAudioBuffers();
 
     // Event consumption (call from Arduino loop())
     bool popEvent(OcEvent* outEvent);

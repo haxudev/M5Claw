@@ -32,19 +32,6 @@ static int fitBytes(M5Canvas& canvas, const char* start, int len, int maxW, char
     return best;
 }
 
-static int countWrappedLines(M5Canvas& canvas, const char* text, int maxW, char* buf, int bufSize) {
-    int len = strlen(text);
-    if (len == 0) return 1;
-    int pos = 0;
-    int lines = 0;
-    while (pos < len) {
-        int fit = fitBytes(canvas, text + pos, len - pos, maxW, buf, bufSize);
-        pos += fit;
-        lines++;
-    }
-    return lines;
-}
-
 void Chat::begin(M5Canvas& canvas) {
     if (!initialized) {
         messageCount = 0;
@@ -184,10 +171,15 @@ void Chat::addMessage(const String& text, bool isUser) {
     if (!userScrolled) scrollToBottom();
 }
 
-int Chat::calcMessageHeight(M5Canvas& canvas, const Message& msg) {
+int Chat::calcMessageHeight(M5Canvas& canvas, Message& msg) {
     char buf[64];
-    int lines = countWrappedLines(canvas, msg.text.c_str(), MAX_W, buf, sizeof(buf));
-    return lines * LINE_H;
+    msg.lineEnds.clear();
+    int len = msg.text.length();
+    for (int pos = 0; pos < len;) {
+        pos += fitBytes(canvas, msg.text.c_str() + pos, len - pos, MAX_W, buf, sizeof(buf));
+        msg.lineEnds.push_back(pos);
+    }
+    return (msg.lineEnds.empty() ? 1 : msg.lineEnds.size()) * LINE_H;
 }
 
 int Chat::calcTotalHeight(M5Canvas& canvas) {
@@ -250,46 +242,27 @@ void Chat::drawMessages(M5Canvas& canvas) {
         }
         if (y >= visBot) break;
 
-        if (msg.isUser) {
-            canvas.setTextColor(Color::CHAT_USER);
-            const char* text = msg.text.c_str();
-            int len = msg.text.length();
-            int pos = 0;
-            while (pos < len) {
-                int fit = fitBytes(canvas, text + pos, len - pos, MAX_W, buf, sizeof(buf));
-                if (y >= visTop - LINE_H && y < visBot) {
-                    memcpy(buf, text + pos, fit);
-                    buf[fit] = '\0';
+        canvas.setTextColor(msg.isUser ? Color::CHAT_USER : Color::CHAT_AI);
+        int pos = 0;
+        for (int end : msg.lineEnds) {
+            if (y >= visTop - LINE_H && y < visBot) {
+                int fit = end - pos;
+                memcpy(buf, msg.text.c_str() + pos, fit);
+                buf[fit] = '\0';
+                if (msg.isUser) {
                     int tw = canvas.textWidth(buf);
                     int tx = SCREEN_W - tw - 6;
                     if (tx < 4) tx = 4;
                     canvas.fillRoundRect(tx - 2, y - 1, min(tw + 4, SCREEN_W - 4), LINE_H, 2, Color::INPUT_BG);
                     canvas.drawString(buf, tx, y);
-                }
-                pos += fit;
-                y += LINE_H;
-            }
-            if (len == 0) y += LINE_H;
-        } else {
-            canvas.setTextColor(Color::CHAT_AI);
-            const char* text = msg.text.c_str();
-            int len = msg.text.length();
-            int pos = 0;
-
-            while (pos < len) {
-                int fit = fitBytes(canvas, text + pos, len - pos, MAX_W, buf, sizeof(buf));
-
-                if (y >= visTop - LINE_H && y < visBot) {
-                    memcpy(buf, text + pos, fit);
-                    buf[fit] = '\0';
+                } else {
                     canvas.drawString(buf, 6, y);
                 }
-
-                pos += fit;
-                y += LINE_H;
             }
-            if (len == 0) y += LINE_H;
+            pos = end;
+            y += LINE_H;
         }
+        if (msg.lineEnds.empty()) y += LINE_H;
     }
 
     canvas.clearClipRect();

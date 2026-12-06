@@ -21,5 +21,10 @@ typedef enum {
 esp_openclaw_response_parse_t esp_openclaw_node_parse_response(
     const char *json, size_t length, cJSON **root);
 
+/* The payload borrows mutable json, whose lifetime must cover root and all
+ * synchronous callbacks. Its ending delimiter is replaced with a NUL. */
+esp_openclaw_response_parse_t esp_openclaw_node_parse_response_borrowed(
+    char *json, size_t length, cJSON **root);
+
 /* Reject strings that cannot survive the SDK's C-string callback contract. */
 bool esp_openclaw_node_json_strings_valid(const char *json, size_t length);

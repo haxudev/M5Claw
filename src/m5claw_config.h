@@ -19,9 +19,18 @@
 
 // Voice playback (OpenClaw tts.speak -> SPIFFS stream decode -> Speaker.playRaw ping-pong)
 #define M5CLAW_TTS_TEMP_FILE            "/tmp_tts.wav"
-#define M5CLAW_TTS_MAX_SENTENCES        16
-#define M5CLAW_TTS_MAX_SENTENCE_BYTES   84     // ~28 CJK chars (~3-4s @ 8kHz u-law -> ~24-32KB WAV)
-#define M5CLAW_TTS_PLAY_CHUNK_SAMPLES   1024   // 2x 2KB static ping-pong buffers (4KB total RAM)
+#define M5CLAW_TTS_NEXT_FILE            "/tmp_tts_next.wav"
+#define M5CLAW_TTS_TEXT_FILE            "/tmp_tts_text.txt"
+#define M5CLAW_TTS_MAX_SENTENCE_BYTES   48
+#define M5CLAW_TTS_MAX_SPEECH_UNITS     8
+#define M5CLAW_TTS_MIN_SPEECH_UNITS     4
+#define M5CLAW_TTS_MAX_RETRIES          2
+#define M5CLAW_TTS_STORAGE_RESERVE      65536
+#define M5CLAW_TTS_AUDIO_SLOTS          2
+#define M5CLAW_TTS_RAM_MAX_BYTES        18432
+#define M5CLAW_TTS_RAM_MIN_BYTES        15360
+#define M5CLAW_TTS_PLAY_CHUNK_SAMPLES   2048
+#define M5CLAW_TTS_PLAY_BUFFERS         3
 #define M5CLAW_TTS_DEFAULT_SAMPLE_RATE  8000
 #define M5CLAW_TTS_RPC_TIMEOUT_MS       35000
 

@@ -471,7 +471,25 @@ static void websocket_event_handler(
             }
             if (!malformed && !oversized) {
                 size_t capacity = node->rx_buffer_len + (size_t)data->payload_len + 1U;
-                char *grown = realloc(node->rx_buffer, capacity);
+                char *grown;
+                if (node->rx_buffer != NULL && node->rx_buffer == node->rx_reserved_buffer) {
+                    grown = node->rx_buffer;
+                    if (capacity > node->rx_reserved_capacity) {
+                        grown = malloc(capacity);
+                        if (grown != NULL) {
+                            memcpy(grown, node->rx_buffer, node->rx_buffer_len);
+                            esp_openclaw_node_release_receive_buffer_locked(node);
+                        }
+                    }
+                } else if (node->rx_buffer == NULL && capacity > 2048 &&
+                           node->rx_reserved_buffer != NULL && !node->rx_reserved_in_use &&
+                           !node->rx_reserved_release_pending &&
+                           capacity <= node->rx_reserved_capacity) {
+                    grown = node->rx_reserved_buffer;
+                    node->rx_reserved_in_use = true;
+                } else {
+                    grown = realloc(node->rx_buffer, capacity);
+                }
                 if (grown == NULL) {
                     log_receive_failure(node, data, capacity, ESP_ERR_NO_MEM);
                     esp_openclaw_node_clear_data_buffer_locked(node);
@@ -538,6 +556,7 @@ static void websocket_event_handler(
                 .type = ESP_OPENCLAW_NODE_WORK_MSG_DATA,
                 .transport_id = transport_ctx->transport_id,
                 .text = node->rx_buffer,
+                .text_owner = node->rx_buffer == node->rx_reserved_buffer ? node : NULL,
             };
             node->rx_buffer = NULL;
             node->rx_buffer_len = 0;

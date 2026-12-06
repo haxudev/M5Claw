@@ -1,5 +1,6 @@
 #pragma once
 #include <M5Cardputer.h>
+#include <vector>
 #include "utils.h"
 
 class Chat {
@@ -38,6 +39,7 @@ private:
     struct Message {
         String text;
         bool isUser;
+        std::vector<int> lineEnds;
     };
 
     Message messages[MAX_MESSAGES];
@@ -55,6 +57,6 @@ private:
 
     void drawMessages(M5Canvas& canvas);
     void drawInputBar(M5Canvas& canvas);
-    int calcMessageHeight(M5Canvas& canvas, const Message& msg);
+    int calcMessageHeight(M5Canvas& canvas, Message& msg);
     int calcTotalHeight(M5Canvas& canvas);
 };

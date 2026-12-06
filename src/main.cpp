@@ -4,8 +4,6 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <time.h>
-#include "soc/soc.h"
-#include "soc/rtc_cntl_reg.h"
 
 #include "chat.h"
 #include "companion.h"
@@ -210,6 +208,7 @@ static void printStatus() {
     Serial.printf("  session_key:       %s\n", Config::getSessionKey().c_str());
     Serial.printf("  auto_tts:          %s\n", Config::isAutoTtsEnabled() ? "on" : "off");
     Serial.printf("  voice_state:       %s\n", VoicePipeline::getStateName());
+    VoicePipeline::printTtsStatus();
     Serial.printf("  heap_free/largest: %u / %u (min=%u)\n",
                   ESP.getFreeHeap(),
                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
@@ -248,6 +247,7 @@ void processSerialCommands() {
         Serial.println("  set_city <city>                     - Weather city");
         Serial.println("  say <text>                          - Test TTS playback through OpenClaw");
         Serial.println("  ask <text>                          - Test chat.send + TTS reply");
+        Serial.println("  ptt <start|stop>                    - Test microphone recording over USB");
         Serial.println("  reset_config                        - Clear app NVS config");
         Serial.println("  reboot                              - Restart device");
     } else if (cmd == "status" || cmd == "show_config") {
@@ -370,6 +370,15 @@ void processSerialCommands() {
         if (val.length() > 0) {
             VoicePipeline::sendTextTurn(val.c_str(), Config::isAutoTtsEnabled());
         }
+    } else if (cmd == "ptt") {
+        if (val == "start") {
+            if (appMode != AppMode::CHAT) enterChatMode();
+            VoicePipeline::startPushToTalk();
+        } else if (val == "stop") {
+            VoicePipeline::stopPushToTalk();
+        } else {
+            Serial.println("Usage: ptt <start|stop>");
+        }
     } else if (cmd == "reset_config") {
         Config::reset();
         Config::save();
@@ -384,7 +393,6 @@ void processSerialCommands() {
 }
 
 void setup() {
-    WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
     esp_log_level_set("ssl_client", ESP_LOG_NONE);
 
     auto cfg = M5.config();
@@ -395,10 +403,14 @@ void setup() {
     delay(400);
     Serial.printf("[BOOT] M5Claw OpenClaw Node %s starting...\n", M5CLAW_FW_VERSION);
 
-    M5Cardputer.Display.setRotation(1);
+    M5Cardputer.Display.setRotation(0);
     M5Cardputer.Display.setBrightness(80);
     canvas.createSprite(SCREEN_W, SCREEN_H);
     canvas.setTextWrap(false);
+    Serial.printf("[BOOT] Display: %dx%d, canvas: %dx%d, rotation: %u\n",
+                  M5Cardputer.Display.width(), M5Cardputer.Display.height(),
+                  canvas.width(), canvas.height(),
+                  (unsigned)M5Cardputer.Display.getRotation());
 
     canvas.fillScreen(Color::BLACK);
     canvas.setTextColor(Color::WHITE);
@@ -523,9 +535,13 @@ static void drawNodeStatusPage() {
 
     if (OpenClawClient::getLastError()[0]) {
         canvas.setTextColor(rgb565(220, 120, 80));
-        char errLine[44];
-        snprintf(errLine, sizeof(errLine), "Err: %.34s", OpenClawClient::getLastError());
-        canvas.drawString(errLine, 6, y);
+        if (strstr(OpenClawClient::getLastError(), "PAIRING_REQUIRED")) {
+            canvas.drawString("Approve device on OpenClaw host", 6, y);
+        } else {
+            char errLine[44];
+            snprintf(errLine, sizeof(errLine), "Err: %.34s", OpenClawClient::getLastError());
+            canvas.drawString(errLine, 6, y);
+        }
     } else if (!OpenClawClient::hasSavedNodeSession()) {
         canvas.setTextColor(rgb565(120, 180, 220));
         canvas.drawString("CLI: gateway setup-code <code>", 6, y);
@@ -606,7 +622,7 @@ void loop() {
 
             prevFn = ks.fn;
 
-            if (!offlineMode) weatherClient.update();
+            if (!offlineMode && !VoicePipeline::isBusy()) weatherClient.update();
             companion.setWeather(weatherClient.getData());
             companion.update(canvas);
             companion.drawNotificationOverlay(canvas);

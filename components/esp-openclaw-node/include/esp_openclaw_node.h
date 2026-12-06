@@ -606,6 +606,16 @@ esp_err_t esp_openclaw_node_gateway_request(
     void *user_ctx);
 
 /**
+ * @brief Reserve reusable contiguous storage for large incoming JSON frames.
+ *
+ * Capacity includes the terminating NUL. Passing zero releases the reservation,
+ * deferred until an active frame and its synchronous callbacks have finished.
+ * Small messages and frames exceeding the reservation use normal heap storage.
+ */
+esp_err_t esp_openclaw_node_reserve_receive_buffer(
+    esp_openclaw_node_handle_t node, size_t capacity);
+
+/**
  * @brief Send only if the specified connection is still ready.
  *
  * Capture the nonzero ID with esp_openclaw_node_get_connection_id(). A stale

@@ -29,6 +29,9 @@ dist/
 *.elf
 *.map
 *.hex
+*.o
+*.obj
+*.exe
 firmware.bin
 spiffs.bin
 !data/cert/x509_crt_bundle.bin

@@ -233,8 +233,8 @@ cJSON *esp_openclaw_node_parse_handshake(const char *json, size_t length)
     return materialize(fields, sizeof(fields) / sizeof(fields[0]));
 }
 
-esp_openclaw_response_parse_t esp_openclaw_node_parse_response(
-    const char *json, size_t length, cJSON **root)
+static esp_openclaw_response_parse_t parse_response(
+    const char *json, size_t length, cJSON **root, char *mutable_json)
 {
     if (root == NULL) return ESP_OPENCLAW_RESPONSE_INVALID;
     *root = NULL;
@@ -259,18 +259,38 @@ esp_openclaw_response_parse_t esp_openclaw_node_parse_response(
     if (payload == NULL) return ESP_OPENCLAW_RESPONSE_NO_MEMORY;
     cJSON_free(payload->valuestring);
     size_t bytes = (size_t)(fields[4].end - fields[4].start);
-    payload->valuestring = cJSON_malloc(bytes + 1);
-    if (payload->valuestring == NULL) {
-        cJSON_Delete(payload);
-        return ESP_OPENCLAW_RESPONSE_NO_MEMORY;
+    if (mutable_json != NULL) {
+        payload->valuestring = mutable_json + (fields[4].start - json);
+        payload->type |= cJSON_IsReference;
+    } else {
+        payload->valuestring = cJSON_malloc(bytes + 1);
+        if (payload->valuestring == NULL) {
+            cJSON_Delete(payload);
+            return ESP_OPENCLAW_RESPONSE_NO_MEMORY;
+        }
+        memcpy(payload->valuestring, fields[4].start, bytes);
+        payload->valuestring[bytes] = '\0';
     }
-    memcpy(payload->valuestring, fields[4].start, bytes);
-    payload->valuestring[bytes] = '\0';
     if (!cJSON_AddItemToObject(*root, "payload", payload)) {
         cJSON_Delete(payload);
         return ESP_OPENCLAW_RESPONSE_NO_MEMORY;
     }
+    if (mutable_json != NULL) {
+        mutable_json[fields[4].end - json] = '\0';
+    }
     return ESP_OPENCLAW_RESPONSE_PARSED;
+}
+
+esp_openclaw_response_parse_t esp_openclaw_node_parse_response(
+    const char *json, size_t length, cJSON **root)
+{
+    return parse_response(json, length, root, NULL);
+}
+
+esp_openclaw_response_parse_t esp_openclaw_node_parse_response_borrowed(
+    char *json, size_t length, cJSON **root)
+{
+    return parse_response(json, length, root, json);
 }
 
 bool esp_openclaw_node_json_strings_valid(const char *json, size_t length)

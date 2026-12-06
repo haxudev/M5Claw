@@ -1117,7 +1117,7 @@ static void emit_gateway_event(
 
 void esp_openclaw_node_process_gateway_message(
     esp_openclaw_node_handle_t node,
-    const char *text)
+    char *text)
 {
     esp_openclaw_node_lock_state(node);
     bool handshake = esp_openclaw_node_state_is_connecting(node->state);
@@ -1126,7 +1126,7 @@ void esp_openclaw_node_process_gateway_message(
     cJSON *root = NULL;
     esp_openclaw_response_parse_t parsed = ESP_OPENCLAW_RESPONSE_NOT_APPLICABLE;
     if (!handshake && node->config.compact_gateway_responses) {
-        parsed = esp_openclaw_node_parse_response(text, length, &root);
+        parsed = esp_openclaw_node_parse_response_borrowed(text, length, &root);
         if (parsed == ESP_OPENCLAW_RESPONSE_NO_MEMORY)
             ESP_LOGW(ESP_OPENCLAW_NODE_TAG, "gateway_response_diag role=%s stage=2 err=%d",
                      connect_diagnostic_role(node), ESP_ERR_NO_MEM);

@@ -265,9 +265,55 @@ const char *esp_openclaw_node_internal_state_name(
     }
 }
 
+void esp_openclaw_node_release_receive_buffer_locked(esp_openclaw_node_handle_t node)
+{
+    node->rx_reserved_in_use = false;
+    if (node->rx_reserved_release_pending) {
+        free(node->rx_reserved_buffer);
+        node->rx_reserved_buffer = NULL;
+        node->rx_reserved_capacity = 0;
+        node->rx_reserved_release_pending = false;
+    }
+}
+
+esp_err_t esp_openclaw_node_reserve_receive_buffer(
+    esp_openclaw_node_handle_t node, size_t capacity)
+{
+    if (node == NULL || capacity > ESP_OPENCLAW_NODE_MAX_INBOUND_MESSAGE_SIZE + 1U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_openclaw_node_lock_state(node);
+    if (capacity == 0) {
+        node->rx_reserved_release_pending = true;
+        if (!node->rx_reserved_in_use) esp_openclaw_node_release_receive_buffer_locked(node);
+    } else if (capacity <= node->rx_reserved_capacity) {
+        node->rx_reserved_release_pending = false;
+    } else {
+        if (node->rx_reserved_in_use) {
+            esp_openclaw_node_unlock_state(node);
+            return ESP_ERR_INVALID_STATE;
+        }
+        char *buffer = realloc(node->rx_reserved_buffer, capacity);
+        if (buffer == NULL) {
+            esp_openclaw_node_unlock_state(node);
+            ESP_LOGE(ESP_OPENCLAW_NODE_TAG, "cannot reserve %u receive bytes", (unsigned)capacity);
+            return ESP_ERR_NO_MEM;
+        }
+        node->rx_reserved_buffer = buffer;
+        node->rx_reserved_capacity = capacity;
+        node->rx_reserved_release_pending = false;
+    }
+    esp_openclaw_node_unlock_state(node);
+    return ESP_OK;
+}
+
 void esp_openclaw_node_clear_data_buffer_locked(esp_openclaw_node_handle_t node)
 {
-    free(node->rx_buffer);
+    if (node->rx_buffer != NULL && node->rx_buffer == node->rx_reserved_buffer) {
+        esp_openclaw_node_release_receive_buffer_locked(node);
+    } else {
+        free(node->rx_buffer);
+    }
     node->rx_buffer = NULL;
     node->rx_buffer_len = 0;
     node->rx_frame_len = 0;
@@ -282,7 +328,14 @@ void esp_openclaw_node_free_work_message_payload(esp_openclaw_node_work_message_
     if (message == NULL) {
         return;
     }
-    free(message->text);
+    if (message->text_owner != NULL) {
+        esp_openclaw_node_lock_state(message->text_owner);
+        esp_openclaw_node_release_receive_buffer_locked(message->text_owner);
+        esp_openclaw_node_unlock_state(message->text_owner);
+        message->text_owner = NULL;
+    } else {
+        free(message->text);
+    }
     message->text = NULL;
     free(message->method);
     message->method = NULL;
@@ -530,6 +583,7 @@ esp_err_t esp_openclaw_node_destroy(esp_openclaw_node_handle_t node)
     esp_openclaw_node_persisted_session_free(&node->persisted_session);
     esp_openclaw_node_identity_free(&node->identity);
     esp_openclaw_node_free_config_strings(&node->config);
+    free(node->rx_reserved_buffer);
     free(node);
     return ESP_OK;
 }

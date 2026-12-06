@@ -1,0 +1,70 @@
+#include "../src/tts_chunking.h"
+#include <cassert>
+#include <cstdio>
+#include <string>
+
+int main() {
+    const std::string phrase = u8"你好，世界。中文测试🙂，结束！";
+    std::string text;
+    for (int i = 0; i < 40; ++i) text += phrase;
+    std::string rebuilt;
+    size_t chunks = 0;
+    for (size_t offset = 0; offset < text.size();) {
+        size_t count = TtsChunking::nextLength(text.data() + offset, text.size() - offset, 48, 6);
+        assert(count && count <= 48);
+        assert(TtsChunking::speechUnits(text.data() + offset, count) <= 6);
+        rebuilt.append(text, offset, count);
+        offset += count;
+        ++chunks;
+    }
+    assert(chunks > 16 && rebuilt == text);
+
+    const std::string emoji = u8"🙂中";
+    assert(TtsChunking::nextLength(emoji.data(), emoji.size(), 3, 1) == 0);
+    assert(TtsChunking::nextLength(emoji.data(), 4, 4, 1) == 4);
+    assert(TtsChunking::nextLength(emoji.data(), emoji.size(), 4, 1) == 0);
+    const std::string bad("\xF0\x80\x80\x80", 4);
+    assert(TtsChunking::nextLength(bad.data(), bad.size(), 48, 6) == 0);
+    assert(TtsChunking::nextLength("hello world", 11, 48, 6) == 11);
+    assert(TtsChunking::nextLength("hello world", 11, 48, 2) == 6);
+    assert(TtsChunking::nextLength("***\n", 4, 48, 6) == 4);
+    assert(TtsChunking::nextLength("12345678", 8, 48, 8) == 0);
+    assert(TtsChunking::nextLength("2026", 4, 48, 8) == 4);
+    assert(TtsChunking::nextLength("1", 1, 48, 2) == 1);
+    const std::string sentence = u8"甲乙丙丁戊己庚辛壬。";
+    size_t first = TtsChunking::nextLength(sentence.data(), sentence.size(), 48, 8);
+    assert(TtsChunking::speechUnits(sentence.data(), first) >= 4);
+    assert(TtsChunking::speechUnits(sentence.data() + first, sentence.size() - first) >= 4);
+    const std::string atomicTail = u8"ABCDEFGH的。";
+    assert(TtsChunking::nextLength(atomicTail.data(), atomicTail.size(), 48, 8) == 0);
+    assert(TtsChunking::endsSentence(sentence.data(), sentence.size()));
+    assert(!TtsChunking::endsSentence(sentence.data(), first));
+
+    const std::string retry = u8"甲乙丙丁戊己";
+    size_t full = TtsChunking::nextLength(retry.data(), retry.size(), 48, 6);
+    size_t reduced = TtsChunking::nextLength(retry.data(), retry.size(), 48, 3);
+    assert(full == retry.size() && reduced == 9);
+    assert(retry.substr(0, reduced) + retry.substr(reduced) == retry);
+    assert(TtsChunking::retryUnits(8, 8, 21000, 18000) == 5);
+    assert(TtsChunking::retryUnits(8, 8, 0, 18000) == 4);
+    assert(TtsChunking::retryUnits(1, 2, 21000, 18000) == 1);
+    assert(TtsChunking::retryUnits(4, 4, 24000, 18000, 4) == 4);
+    size_t firstAudio = TtsChunking::audioChunkLength(2112, 2048, 1);
+    assert(firstAudio == 1056);
+    assert(TtsChunking::audioChunkLength(2112 - firstAudio, 2048, 1) == 1056);
+    assert(TtsChunking::audioChunkLength(4224, 4096, 4) == 2112);
+    assert(TtsChunking::audioBudget(8000, 12000) == 0);
+    assert(TtsChunking::audioBudget(80000, 32768) <= 21120);
+    assert(TtsChunking::audioBudget(80000, 1000) == 0);
+    assert(TtsChunking::audioBudget(40000, 12000) < TtsChunking::audioBudget(80000, 32768));
+    for (size_t heap : {size_t(18000), size_t(40000), size_t(80000)}) {
+        for (size_t largest : {size_t(4096), size_t(12000), size_t(32768)}) {
+            size_t budget = TtsChunking::audioBudget(heap, largest);
+            if (!budget) continue;
+            size_t wireBytes = budget / 3 * 4 + 512;
+            assert(wireBytes + 1024 <= largest);
+            assert(wireBytes + 8192 <= heap);
+        }
+    }
+    std::printf("PASS: %zu UTF-8 chunks preserve full text; retry boundaries and memory budgets\n", chunks);
+}

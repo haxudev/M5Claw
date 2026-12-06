@@ -35,4 +35,5 @@ namespace VoicePipeline {
     bool isBusy();
     bool isRecording();
     unsigned long getRecordingElapsedMs();
+    void printTtsStatus();
 }

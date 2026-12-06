@@ -94,6 +94,7 @@ typedef struct {
     uint32_t transport_id; /* Tags the websocket instance that produced this message. */
     esp_err_t local_err;
     char *text;
+    esp_openclaw_node_handle_t text_owner; /* Non-NULL for reserved receive storage. */
     char *method;
     char *params_json;
     esp_openclaw_node_gateway_request_cb_t request_cb;
@@ -192,6 +193,10 @@ struct esp_openclaw_node {
     char *transport_gateway_uri;
     char *plugin_surface_urls_json;
     char *rx_buffer;
+    char *rx_reserved_buffer;
+    size_t rx_reserved_capacity;
+    bool rx_reserved_in_use;
+    bool rx_reserved_release_pending;
     size_t rx_buffer_len; /* Complete message bytes, including the current partial frame. */
     size_t rx_frame_len;
     size_t rx_frame_received;
@@ -239,6 +244,7 @@ const char *esp_openclaw_node_internal_state_name(
 void esp_openclaw_node_clear_data_buffer_locked(esp_openclaw_node_handle_t node);
 
 void esp_openclaw_node_free_work_message_payload(esp_openclaw_node_work_message_t *message);
+void esp_openclaw_node_release_receive_buffer_locked(esp_openclaw_node_handle_t node);
 void esp_openclaw_node_drain_work_queue(esp_openclaw_node_handle_t node);
 
 void esp_openclaw_node_emit_connected(esp_openclaw_node_handle_t node);
@@ -325,7 +331,7 @@ void esp_openclaw_node_send_challenge_kick_ping(esp_openclaw_node_handle_t node)
 
 void esp_openclaw_node_process_gateway_message(
     esp_openclaw_node_handle_t node,
-    const char *text);
+    char *text);
 void esp_openclaw_node_send_gateway_request(
     esp_openclaw_node_handle_t node,
     uint32_t transport_id,
