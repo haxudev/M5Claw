@@ -1,6 +1,7 @@
 #include "openclaw_client.h"
 #include "config.h"
 #include "m5claw_config.h"
+#include "compact_reply.h"
 
 #include <M5Cardputer.h>
 #include <SPIFFS.h>
@@ -50,6 +51,12 @@ char s_lastError[96]      = {0};
 char s_voiceState[24]     = "idle";
 char s_activeAsrId[80]    = {0};
 std::atomic<uint32_t> s_ttsGeneration{0};
+std::atomic<uint32_t> s_chatGeneration{0};
+std::atomic<bool> s_useCompactChat{false};
+struct ChatRequestContext {
+    uint32_t generation;
+    char requestId[80];
+};
 SemaphoreHandle_t s_ttsAudioMutex = nullptr;
 constexpr size_t kTtsAudioBlockSize = 1024;
 constexpr size_t kTtsAudioBlocks = (M5CLAW_TTS_RAM_MAX_BYTES + kTtsAudioBlockSize - 1) / kTtsAudioBlockSize;
@@ -70,7 +77,8 @@ void setLastError(const char* msg) {
 }
 
 bool postEvent(OcEventType type, bool ok = true, uint32_t value = 0,
-               const char* id = nullptr, const char* text = nullptr) {
+               const char* id = nullptr, const char* text = nullptr,
+               const char* speechText = nullptr) {
     if (!s_eventQueue) return false;
     OcEvent ev = {};
     ev.type = type;
@@ -81,8 +89,17 @@ bool postEvent(OcEventType type, bool ok = true, uint32_t value = 0,
         ev.text = strdup(text);
         if (!ev.text) return false;
     }
+    if (speechText && speechText[0]) {
+        ev.speechText = strdup(speechText);
+        if (!ev.speechText) {
+            free(ev.text);
+            Serial.println("[OpenClaw] Cannot allocate compact spoken reply");
+            return false;
+        }
+    }
     if (xQueueSend(s_eventQueue, &ev, 0) != pdTRUE) {
         free(ev.text);
+        free(ev.speechText);
         return false;
     }
     return true;
@@ -441,6 +458,7 @@ void onOperatorGatewayEvent(esp_openclaw_node_handle_t, const char* event,
     }
 
     if (strcmp(event, "chat") == 0) {
+        if (s_useCompactChat.load()) return;
         JsonDocument doc;
         if (deserializeJson(doc, payload_json) != DeserializationError::Ok) return;
         const char* state      = doc["state"] | "";
@@ -535,6 +553,49 @@ void onChatSendResult(esp_openclaw_node_handle_t,
         }
     }
     postEvent(OcEventType::CHAT_SEND_ACK, true, 0, runId, nullptr);
+}
+
+void onCompactChatResult(esp_openclaw_node_handle_t,
+                         const esp_openclaw_node_gateway_result_t* res, void* userContext) {
+    auto* context = static_cast<ChatRequestContext*>(userContext);
+    if (!context || context->generation != s_chatGeneration.load()) {
+        free(context);
+        return;
+    }
+    const char* error = nullptr;
+    JsonDocument doc;
+    if (!res || !res->ok || !res->payload_json) {
+        error = res && res->error_message ? res->error_message : "Compact chat request failed";
+    } else if (strlen(res->payload_json) > 1024 ||
+               deserializeJson(doc, res->payload_json) != DeserializationError::Ok) {
+        error = "Invalid compact reply envelope";
+    } else if (!doc["schemaVersion"].is<unsigned>() ||
+               doc["schemaVersion"].as<unsigned>() != CompactReply::kSchemaVersion ||
+               !doc["displayText"].is<const char*>() || !doc["speechText"].is<const char*>() ||
+               !doc["hasMore"].is<bool>()) {
+        error = "Unsupported compact reply contract";
+    } else {
+        JsonString display = doc["displayText"].as<JsonString>();
+        JsonString speech = doc["speechText"].as<JsonString>();
+        if (!CompactReply::validText(display.c_str(), display.size()) ||
+            !CompactReply::validText(speech.c_str(), speech.size())) {
+            error = "Compact reply exceeds UTF-8 budget";
+        } else {
+            Serial.printf("[CHAT] Compact reply display_bytes=%u speech_bytes=%u has_more=%d\n",
+                          (unsigned)display.size(), (unsigned)speech.size(), doc["hasMore"].as<bool>());
+            if (!postEvent(OcEventType::CHAT_FINAL, true, doc["hasMore"].as<bool>(),
+                           context->requestId, display.c_str(), speech.c_str())) {
+                setLastError("Cannot queue compact reply");
+                Serial.println("[CHAT] Cannot queue compact reply");
+            }
+        }
+    }
+    if (error) {
+        setLastError(error);
+        Serial.printf("[CHAT] Compact reply failed: %s\n", error);
+        postEvent(OcEventType::CHAT_SEND_FAILED, false, 0, context->requestId, error);
+    }
+    free(context);
 }
 
 void onTtsSpeakResult(esp_openclaw_node_handle_t,
@@ -979,16 +1040,39 @@ bool OpenClawClient::closeTranscriptionSession(const char* sessionId, bool disca
 
 bool OpenClawClient::sendChatMessage(const char* sessionKey, const char* message, const char* idempotencyKey) {
     if (!s_op || !isOperatorConnected() || !message || !message[0]) return false;
+    const char* key = sessionKey && sessionKey[0] ? sessionKey : M5CLAW_DEFAULT_SESSION_KEY;
+    bool compact = CompactReply::isEspSession(key);
+    ChatRequestContext* context = nullptr;
+    if (compact) {
+        if (!idempotencyKey || strlen(idempotencyKey) >= sizeof(ChatRequestContext::requestId)) {
+            Serial.println("[CHAT] Invalid compact request identity");
+            return false;
+        }
+        context = static_cast<ChatRequestContext*>(malloc(sizeof(ChatRequestContext)));
+        if (!context) {
+            Serial.println("[CHAT] Cannot allocate compact request context");
+            return false;
+        }
+        context->generation = s_chatGeneration.fetch_add(1) + 1;
+        strlcpy(context->requestId, idempotencyKey, sizeof(context->requestId));
+    }
+    s_useCompactChat.store(compact);
     JsonDocument doc;
-    doc["sessionKey"] = (sessionKey && sessionKey[0]) ? sessionKey : M5CLAW_DEFAULT_SESSION_KEY;
+    doc["sessionKey"] = key;
     doc["message"] = message;
     if (idempotencyKey && idempotencyKey[0]) doc["idempotencyKey"] = idempotencyKey;
 
     String params;
     serializeJson(doc, params);
     esp_err_t err = esp_openclaw_node_gateway_request(
-        s_op, "chat.send", params.c_str(), onChatSendResult, nullptr);
+        s_op, compact ? "esp.chat.send" : "chat.send", params.c_str(),
+        compact ? onCompactChatResult : onChatSendResult, context);
+    if (err != ESP_OK) free(context);
     return err == ESP_OK;
+}
+
+void OpenClawClient::cancelChatRequests() {
+    s_chatGeneration.fetch_add(1);
 }
 
 bool OpenClawClient::abortChat(const char* sessionKey, const char* runId) {
@@ -1115,4 +1199,6 @@ void OpenClawClient::freeEvent(OcEvent* ev) {
     if (!ev) return;
     free(ev->text);
     ev->text = nullptr;
+    free(ev->speechText);
+    ev->speechText = nullptr;
 }

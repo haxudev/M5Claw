@@ -30,7 +30,25 @@ inline bool asciiAlnum(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 }
 
+inline bool chineseNumeral(const char* text, size_t remaining) {
+    if (utf8Length(text, remaining) != 3) return false;
+    uint16_t code = ((uint8_t)text[0] & 15) << 12 |
+                    ((uint8_t)text[1] & 63) << 6 | ((uint8_t)text[2] & 63);
+    constexpr uint16_t numerals[] = {
+        0x96F6, 0x3007, 0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94,
+        0x516D, 0x4E03, 0x516B, 0x4E5D, 0x5341, 0x767E, 0x5343,
+        0x4E07, 0x4EBF, 0x4E24, 0x8D1F
+    };
+    for (uint16_t numeral : numerals) if (code == numeral) return true;
+    return false;
+}
+
 inline size_t pieceLength(const char* text, size_t remaining) {
+    if (remaining && chineseNumeral(text, remaining)) {
+        size_t length = 3;
+        while (length < remaining && chineseNumeral(text + length, remaining - length)) length += 3;
+        return length;
+    }
     if (remaining && asciiAlnum(*text)) {
         size_t length = 1;
         while (length < remaining) {
@@ -50,7 +68,16 @@ inline size_t pieceLength(const char* text, size_t remaining) {
 }
 
 inline size_t unitWeight(const char* text, size_t length) {
-    if (!asciiAlnum(*text)) return 1;
+    if (!asciiAlnum(*text)) {
+        size_t units = 0;
+        for (size_t offset = 0; offset < length;) {
+            size_t count = utf8Length(text + offset, length - offset);
+            if (!count) return 0;
+            offset += count;
+            ++units;
+        }
+        return units;
+    }
     bool numeric = true, uppercase = true;
     size_t digits = 0, dots = 0;
     for (size_t i = 0; i < length; ++i) {

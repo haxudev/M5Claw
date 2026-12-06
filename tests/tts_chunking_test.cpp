@@ -1,9 +1,38 @@
 #include "../src/tts_chunking.h"
+#include "../src/compact_reply.h"
 #include <cassert>
 #include <cstdio>
 #include <string>
 
 int main() {
+    const std::string maxReply(192, 'x');
+    assert(CompactReply::validText(maxReply.data(), maxReply.size()));
+    assert(!CompactReply::validText(maxReply.data(), maxReply.size() + 1));
+    const std::string chineseReply = u8"网络尚未连接。\n请检查路由器。";
+    assert(CompactReply::validText(chineseReply.data(), chineseReply.size()));
+    assert(!CompactReply::validText(chineseReply.data(), chineseReply.size() - 1));
+    assert(!CompactReply::validText("a\0b", 3));
+    assert(!CompactReply::validText(" \n\t", 3));
+    assert(!CompactReply::validText(nullptr, 0));
+    assert(CompactReply::isEspSession("agent:esp-agent:cardputer"));
+    assert(!CompactReply::isEspSession("agent:another:cardputer"));
+    const std::string temperature = u8"温度二十五度。";
+    const std::string number = u8"二十五";
+    size_t temperatureCut = TtsChunking::nextLength(temperature.data(), temperature.size(), 48, 5);
+    size_t numberStart = temperature.find(number);
+    assert(temperatureCut && !(temperatureCut > numberStart && temperatureCut < numberStart + number.size()));
+    assert(TtsChunking::speechUnits(number.data(), number.size()) == 3);
+    const std::string clock = u8"现在三点三十八分。";
+    const std::string minute = u8"三十八";
+    for (size_t offset = 0; offset < clock.size();) {
+        size_t length = TtsChunking::nextLength(clock.data() + offset, clock.size() - offset, 48, 5);
+        assert(length);
+        offset += length;
+        size_t start = clock.find(minute);
+        assert(!(offset > start && offset < start + minute.size()));
+    }
+    const std::string longNumber = u8"一二三四五六";
+    assert(TtsChunking::nextLength(longNumber.data(), longNumber.size(), 48, 5) == 0);
     const std::string phrase = u8"你好，世界。中文测试🙂，结束！";
     std::string text;
     for (int i = 0; i < 40; ++i) text += phrase;

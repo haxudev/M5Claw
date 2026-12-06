@@ -1,0 +1,17 @@
+{
+  "id": "esp-compact",
+  "name": "M5Claw compact replies",
+  "version": "1.0.0",
+  "description": "Bounded, speech-friendly replies for the dedicated ESP agent.",
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "gatewayMethodDispatch": ["authenticated-request"]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

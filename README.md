@@ -16,7 +16,7 @@ M5Stack Cardputer (ESP32-S3, 无 PSRAM, GPIO43 半双工音频)
       • 按住 Fn 录音 (SPM1423 PDM 8kHz -> G.711 μ-law 流式分片)
         └─► talk.session.create(mode="transcription") + appendAudio + close
             └─► OpenClaw Gateway -> 本机 Qwen3-ASR (tools.media.models)
-      • 语音转写 / 键盘打字 -> chat.send -> esp-agent (流式 delta 上屏)
+      • 语音转写 / 键盘打字 -> esp.chat.send -> esp-agent -> 网关精简与校验 -> 短文上屏
       • 回复按完整句/短句切分 -> tts.speak -> 本机 Edge-TTS (tts-local-cli)
         └─► 8kHz μ-law WAV 解码至 RAM 双缓存 -> NS4168 I2S 扬声器连续播报
 ```
@@ -61,6 +61,26 @@ M5Stack Cardputer (ESP32-S3, 无 PSRAM, GPIO43 半双工音频)
    ```
 4. **绑定语音人格 Agent**：
    默认目标会话键为 `agent:esp-agent:cardputer`（可通过串口 `set_session <sessionKey>` 或 `user_config.ini` 调整）。
+5. **安装设备专用精简回复插件**：
+   将 `gateway/esp-compact/` 复制到 OpenClaw 主机的固定目录，然后在主机运行：
+   ```bash
+   python3 /path/to/esp-compact/configure.py
+   openclaw plugins install --link /path/to/esp-compact --force --accept-capabilities
+   openclaw config validate
+   openclaw gateway restart
+   ```
+   `configure.py` 只更新已有 `esp-agent` 工作区中的专用指令块，不修改其他 Agent 或原有资料交付规则。插件使用已批准的 `operator.write`，不需要管理员权限；固件的 `esp-agent` 会话需要此插件，缺失时明确显示请求失败，不偷偷回退到长文。
+
+### 小屏幕与 TTS 友好的回复
+
+- 结论优先，普通回复约 20–40 个汉字、2–4 个自然短句；每个分句尽量 6–8 字，不为了字数破坏术语、数字、前提或风险。
+- 网关以 **192 UTF-8 字节**为显示文本和朗读文本各自的硬预算，并校验纯文本与短句。目标为每分句 6–8 字；必要的自然表达允许最多 12 个估算发音单元，由固件均衡分段，避免为了凑字数损坏语义。
+- 普通短回复直接返回；超长或不适合播报的回复最多进行两次无工具摘要。完整原回复保留在服务端会话记录，设备提示“详情保留在主机”。摘要仍不符合预算时明确报错，不切断 UTF-8、不静默截掉后半句。
+- `esp.chat.send` 返回版本化的 `displayText`、`speechText`、`hasMore`。固件分别交给屏幕与 TTS，拒绝超限或无效格式；不会把 JSON 当成正文读出来。当前默认两种文本一致，后续可单独调整朗读表达。
+- ESP 专用模式只显示最终校验后的短文，不直接渲染未校验的长文 delta。用户原问题不添加可见的提示词。其他 Agent 会话仍走原有 `chat.send`。
+- 按住 `Fn` 可取消当前会话运行；过期精简 RPC 结果不会混入新回复。TTS 同样保护“二十五”等连续中文数词，不从数字中间拆开。
+
+插件无额外 npm 依赖，可在仓库根目录执行 `node --test gateway/esp-compact/compact-reply.test.js` 验证字节预算、格式约束、摘要重试及网关契约。
 
 ---
 
@@ -183,7 +203,7 @@ compact RPC 解析器在同步回调期间直接借用接收帧中的 JSON paylo
 完成日志分别报告句内供数中断（`feed_gaps`）和等待下一短句合成（`sentence_waits`），RPC 日志记录响应耗时和等待缓存耗时。短句播放完整后，若远端尚未合成下一句，会在句间等待，不逐字降级，也不截掉尾音。
 
 聊天页只在消息改变时计算换行，逐帧绘制时复用行边界并跳过屏幕外的文字，避免长回复排版阻塞音频供数。
-开始播报前先让最终聊天回包回调释放 JSON 与接收帧，再分配音频缓存，避免聊天和 TTS 两套临时内存同时达到峰值。
+开始播报前等待约 200ms，让最终聊天回包回调与后续事件释放 JSON 和接收帧，再分配音频缓存，避免聊天和 TTS 两套临时内存同时达到峰值或误选过小缓存。
 若回包暂时占用内存，缓存分配最多等待 1.5 秒；仍无法保证音频和网络余量时明确提示保留文字，不冒险压缩成单字播报。
 
 上一段 PCM 排入队列后即可接续下一段，不等待扬声器进入空闲；最后两块数据均衡分配，避免极短尾块在主循环来得及补数前播完。

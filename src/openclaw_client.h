@@ -46,6 +46,7 @@ struct OcEvent {
     uint32_t value;          // e.g., decoded WAV byte length or error code
     char id[80];             // sessionId / runId / heading
     char* text;              // heap-allocated UTF-8 text (owned by receiver, free() after use)
+    char* speechText;        // optional compact spoken reply, owned like text
 };
 
 namespace OpenClawClient {
@@ -80,6 +81,7 @@ namespace OpenClawClient {
 
     bool sendChatMessage(const char* sessionKey, const char* message, const char* idempotencyKey);
     bool abortChat(const char* sessionKey, const char* runId);
+    void cancelChatRequests();
     bool requestTtsSpeak(const char* text, unsigned slot, size_t maxAudioBytes,
                          const char* requestId);
     void cancelTtsRequests();

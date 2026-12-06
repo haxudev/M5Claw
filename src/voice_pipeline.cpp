@@ -314,6 +314,7 @@ bool beginWavPlayback();
 
 void fetchNextTtsChunk() {
     if (s_ttsFetchPending || millis() - s_ttsLastResponseMs < 40) return;
+    if (!s_ttsPoolCapacity && millis() - s_stateEnterMs < 200) return;
     if (s_ttsReadOffset < s_ttsTextBytes) {
         if (!OpenClawClient::prepareTtsAudioBuffers()) {
             if (!s_ttsPoolCapacity && millis() - s_stateEnterMs < 1500) {
@@ -735,6 +736,7 @@ bool VoicePipeline::enqueueRemoteSpeak(const char* text) {
 }
 
 void VoicePipeline::cancel() {
+    OpenClawClient::cancelChatRequests();
     if (s_state == VoiceState::RECORDING) {
         M5Cardputer.Mic.end();
         switchToSpeaker();
@@ -936,13 +938,14 @@ void VoicePipeline::handleEvent(const OcEvent& ev) {
             if (s_state != VoiceState::THINKING) break;
             if (s_activeRunId[0] && ev.id[0] && strcmp(s_activeRunId, ev.id) != 0) break;
             const char* finalText = (ev.text && ev.text[0]) ? ev.text : "";
+            const char* speechText = ev.speechText ? ev.speechText : finalText;
             s_activeRunId[0] = '\0';
             if (s_cb.onAssistantFinal) s_cb.onAssistantFinal(finalText);
 
-            if (s_speakNextFinal && finalText[0]) {
+            if (s_speakNextFinal && speechText[0]) {
                 s_speakNextFinal = false;
                 clearTtsQueue();
-                if (enqueueSplitSentences(finalText)) {
+                if (enqueueSplitSentences(speechText)) {
                     setState(VoiceState::TTS_FETCHING);
                 }
             } else {

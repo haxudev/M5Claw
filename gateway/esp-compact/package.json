@@ -1,0 +1,12 @@
+{
+  "name": "m5claw-esp-compact",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test compact-reply.test.js"
+  },
+  "openclaw": {
+    "extensions": ["./index.js"]
+  }
+}
