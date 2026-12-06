@@ -328,8 +328,8 @@ void fetchNextTtsChunk() {
         if (capacity != s_ttsPoolCapacity) {
             new (&s_audioWorkspace.playback) PlaybackBuffers;
             s_ttsPoolCapacity = capacity;
-            s_ttsCapacityUnitLimit = capacity >= 17408 ? M5CLAW_TTS_MAX_SPEECH_UNITS :
-                                     capacity >= 16384 ? 6 : 5;
+            s_ttsCapacityUnitLimit = capacity >= 18432 ? M5CLAW_TTS_MAX_SPEECH_UNITS :
+                                     capacity >= 16384 ? 8 : 7;
         }
         if (s_ttsUnitLimit > s_ttsCapacityUnitLimit) s_ttsUnitLimit = s_ttsCapacityUnitLimit;
     }

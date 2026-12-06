@@ -104,6 +104,15 @@ inline bool punctuation(const char* text, size_t length, bool soft) {
                                       (soft && (c == 0x8C || c == 0x9A))));
 }
 
+inline size_t pauseWeight(const char* text, size_t length) {
+    if (length == 1) return (*text == ',' || *text == ':') ? 1 : 0;
+    if (length != 3) return 0;
+    uint8_t a = (uint8_t)text[0], b = (uint8_t)text[1], c = (uint8_t)text[2];
+    if (a == 0xEF && b == 0xBC && (c == 0x8C || c == 0x9A)) return 2;
+    if (a == 0xE3 && b == 0x80 && c == 0x81) return 1;
+    return 0;
+}
+
 inline size_t speechUnits(const char* text, size_t length) {
     size_t units = 0;
     for (size_t offset = 0; offset < length;) {
@@ -150,8 +159,9 @@ inline size_t nextLength(const char* text, size_t length, size_t byteLimit, size
         if (offset + count > byteLimit) break;
         bool spoken = !(count == 1 && ignored(text[offset])) &&
                       !punctuation(text + offset, count, true);
-        size_t weight = spoken ? unitWeight(text + offset, count) : 0;
-        if (weight && units + weight > unitLimit) break;
+        size_t weight = spoken ? unitWeight(text + offset, count) :
+                        (units ? pauseWeight(text + offset, count) : 0);
+        if (spoken && units + weight > unitLimit) break;
         units += weight;
         offset += count;
         if (units && punctuation(text + offset - count, count, false)) return offset;

@@ -17,7 +17,7 @@ M5Stack Cardputer (ESP32-S3, 无 PSRAM, GPIO43 半双工音频)
         └─► talk.session.create(mode="transcription") + appendAudio + close
             └─► OpenClaw Gateway -> 本机 Qwen3-ASR (tools.media.models)
       • 语音转写 / 键盘打字 -> esp.chat.send -> esp-agent -> 网关精简与校验 -> 短文上屏
-      • 回复按完整句/短句切分 -> tts.speak -> 本机 Edge-TTS (tts-local-cli)
+      • 回复按完整句/短句切分 -> tts.speak -> 本机 Kokoro-82M v1.1-zh (tts-local-cli)
         └─► 8kHz μ-law WAV 解码至 RAM 双缓存 -> NS4168 I2S 扬声器连续播报
 ```
 
@@ -42,15 +42,15 @@ M5Stack Cardputer (ESP32-S3, 无 PSRAM, GPIO43 半双工音频)
    ```
 2. **配置本机 ASR（Qwen3-ASR）**：
    确保 `tools.media.audio.enabled: true` 且 `tools.media.models` 指向本机转写脚本（例如调用 `http://127.0.0.1:18080/v1/audio/transcriptions`，`qwen3-asr-0.6b-int8`），通过 `openclaw gateway call talk.catalog --json` 验证 `transcription.ready == true`。
-3. **配置本机 Edge-TTS（通过内置 `tts-local-cli` 输出 8kHz μ-law WAV）**：
-   创建 `/home/nuc/.openclaw/tools/edge-tts-wav.sh`（调用 `edge-tts --voice zh-CN-XiaoxiaoNeural` + `ffmpeg -ac 1 -ar 8000 -c:a pcm_mulaw -f wav`），然后配置：
+3. **配置本机 Kokoro-82M v1.1-zh（通过内置 `tts-local-cli` 输出 8kHz μ-law WAV）**：
+   部署仓库中的 [gateway/kokoro-tts-wav.sh](gateway/kokoro-tts-wav.sh) 至 `/home/nuc/.openclaw/tools/kokoro-tts-wav.sh`（请求本机 `Kokoro-82M v1.1-zh` 服务 `http://127.0.0.1:18080/v1/audio/speech` 的 PCM WAV，再由宿主机 `ffmpeg` 裁剪首尾静音并保留 30ms/50ms 自然余量，转码为 `-ac 1 -ar 8000 -c:a pcm_mulaw -f wav`），然后配置：
    ```bash
    openclaw config set tts '{
      "auto": "off",
      "provider": "tts-local-cli",
      "providers": {
        "tts-local-cli": {
-         "command": "/home/nuc/.openclaw/tools/edge-tts-wav.sh",
+         "command": "/home/nuc/.openclaw/tools/kokoro-tts-wav.sh",
          "args": ["{{Text}}", "{{OutputPath}}"],
          "outputFormat": "wav",
          "timeoutMs": 30000
@@ -73,8 +73,8 @@ M5Stack Cardputer (ESP32-S3, 无 PSRAM, GPIO43 半双工音频)
 
 ### 小屏幕与 TTS 友好的回复
 
-- 结论优先，普通回复约 20–40 个汉字、2–4 个自然短句；每个分句尽量 6–8 字，不为了字数破坏术语、数字、前提或风险。
-- 网关以 **192 UTF-8 字节**为显示文本和朗读文本各自的硬预算，并校验纯文本与短句。目标为每分句 6–8 字；必要的自然表达允许最多 12 个估算发音单元，由固件均衡分段，避免为了凑字数损坏语义。
+- 结论优先，普通回复约 20–40 个汉字、2–4 个自然短句；每个分句尽量 6–9 字，不为了字数破坏术语、数字、前提或风险。
+- 网关以 **192 UTF-8 字节**为显示文本和朗读文本各自的硬预算，并校验纯文本与短句。目标为每分句 6–9 字（匹配本机 Kokoro-82M v1.1-zh 单段缓存）；必要的自然表达允许最多 12 个估算发音单元，由固件均衡分段。
 - 普通短回复直接返回；超长或不适合播报的回复最多进行两次无工具摘要。完整原回复保留在服务端会话记录，设备提示“详情保留在主机”。摘要仍不符合预算时明确报错，不切断 UTF-8、不静默截掉后半句。
 - `esp.chat.send` 返回版本化的 `displayText`、`speechText`、`hasMore`。固件分别交给屏幕与 TTS，拒绝超限或无效格式；不会把 JSON 当成正文读出来。当前默认两种文本一致，后续可单独调整朗读表达。
 - ESP 专用模式只显示最终校验后的短文，不直接渲染未校验的长文 delta。用户原问题不添加可见的提示词。其他 Agent 会话仍走原有 `chat.send`。
@@ -152,7 +152,7 @@ USB 控制台使用 **USB Serial/JTAG**，与 `ARDUINO_USB_MODE=1` 保持一致�
 
 ### Chat 对话页
 - **按住 `Fn`（≥120ms）**：开始录音（按住说话，最长 25 秒）；播报中途按住 `Fn` 会立即打断播报并开始新一轮录音
-- **松开 `Fn`**：结束录音 → Qwen3-ASR 转写 → `esp-agent` 流式回复 → Edge-TTS 逐句播报
+- **松开 `Fn`**：结束录音 → Qwen3-ASR 转写 → `esp-agent` 精简回复 → 本机 Kokoro-82M v1.1-zh 逐句播报
 - 普通键盘输入 + `Enter`：发送文字消息
 - `Fn + C`：立即中断当前生成或语音播报
 - `Tab` / `Ctrl`：向上 / 向下滚动（在底部按 `Ctrl` 或按 `Alt` 返回 Companion）
@@ -186,7 +186,7 @@ reboot
 
 完整回复先暂存到 SPIFFS，再按 UTF-8 边界和句读逐段合成，不再限制为 16 段或静默截掉后半段。文本容量取决于当前 SPIFFS 可用空间，并保留 64KB 元数据余量；只有短音频片段在 RAM，不加载整段长音频。
 
-缓存分配时先为接收帧保留 28KB 连续内存，由传输层在整个 TTS 回合内复用，避免逐次释放、重新分配产生碎片；再按可用空间选择两份 15–18KB 缓存，并留至少 16KB 堆余量。半双工录音与播报共用静态工作区，额外释放约 11KB 网络余量。每份缓存由不超过 1KB 的小块组成，避免因碎片化被迫使用过小音频片段。每段 WAV 不超过实际缓存容量；播放期间不擦写音频文件。片段最多 48 个 UTF-8 字节、初始最多 8 个估算发音单元。接收缓冲在回合结束或中断时释放；正在运行的回包回调结束后才归还其借用内存。
+缓存分配时先为接收帧保留 28KB 连续内存，由传输层在整个 TTS 回合内复用，避免逐次释放、重新分配产生碎片；再按可用空间选择两份 15–19KB 缓存，并留至少 16KB 堆余量。半双工录音与播报共用静态工作区，额外释放约 11KB 网络余量。每份缓存由不超过 1KB 的小块组成，避免因碎片化被迫使用过小音频片段。每段 WAV 不超过实际缓存容量；播放期间不擦写音频文件。片段最多 60 个 UTF-8 字节、匹配本机 Kokoro-82M v1.1-zh（`speed=1.05`）初始最多 9 个估算发音单元（含句内逗号停顿权重）。接收缓冲在回合结束或中断时释放；正在运行的回包回调结束后才归还其借用内存。
 
 compact RPC 解析器在同步回调期间直接借用接收帧中的 JSON payload，避免再申请一份大音频复制；该借用在回调结束后失效，应用不会保存指向接收帧的指针。
 

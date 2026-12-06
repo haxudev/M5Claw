@@ -1122,7 +1122,7 @@ bool OpenClawClient::prepareTtsAudioBuffers() {
         xSemaphoreGive(s_ttsAudioMutex);
         return true;
     }
-    const size_t capacities[] = {M5CLAW_TTS_RAM_MAX_BYTES, 17408, 16384, M5CLAW_TTS_RAM_MIN_BYTES};
+    const size_t capacities[] = {M5CLAW_TTS_RAM_MAX_BYTES, 18432, 17408, 16384, M5CLAW_TTS_RAM_MIN_BYTES};
     for (size_t capacity : capacities) {
         size_t receiveBytes = (capacity + 2) / 3 * 4 + 512;
         if (ESP.getFreeHeap() < capacity * 2 + receiveBytes + 16384) continue;
@@ -1152,8 +1152,8 @@ bool OpenClawClient::prepareTtsAudioBuffers() {
                 free(s_ttsAudio[slot][block]);
                 s_ttsAudio[slot][block] = nullptr;
             }
-            esp_openclaw_node_reserve_receive_buffer(s_op, 0);
         }
+        esp_openclaw_node_reserve_receive_buffer(s_op, 0);
     }
     xSemaphoreGive(s_ttsAudioMutex);
     Serial.println("[TTS] Cannot allocate short-phrase audio caches and RX headroom");

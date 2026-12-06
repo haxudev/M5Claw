@@ -31,6 +31,18 @@ int main() {
         size_t start = clock.find(minute);
         assert(!(offset > start && offset < start + minute.size()));
     }
+    const std::string longSingle = u8"设备现在网络连接正常可用。";
+    assert(TtsChunking::nextLength(longSingle.data(), longSingle.size(), 60, 12) == longSingle.size());
+    const std::string commaShort = u8"网络正常，请继续使用。";
+    assert(TtsChunking::nextLength(commaShort.data(), commaShort.size(), 60, 12) == commaShort.size());
+    const std::string commaSplit = u8"设备运行正常，当前电量充足。";
+    const std::string commaFirst = u8"设备运行正常，";
+    assert(TtsChunking::nextLength(commaSplit.data(), commaSplit.size(), 60, 12) == commaFirst.size());
+    const std::string kokoroSingle = u8"请打开手机微信查看。";
+    assert(TtsChunking::nextLength(kokoroSingle.data(), kokoroSingle.size(), 60, 9) == kokoroSingle.size());
+    const std::string kokoroComma = u8"网络连接正常，请使用。";
+    const std::string kokoroCommaFirst = u8"网络连接正常，";
+    assert(TtsChunking::nextLength(kokoroComma.data(), kokoroComma.size(), 60, 9) == kokoroCommaFirst.size());
     const std::string longNumber = u8"一二三四五六";
     assert(TtsChunking::nextLength(longNumber.data(), longNumber.size(), 48, 5) == 0);
     const std::string phrase = u8"你好，世界。中文测试🙂，结束！";
