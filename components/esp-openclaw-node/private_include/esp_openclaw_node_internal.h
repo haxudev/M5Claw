@@ -24,8 +24,8 @@
 
 #define ESP_OPENCLAW_NODE_TAG                         "esp_openclaw_node"
 #define ESP_OPENCLAW_NODE_CONNECT_TIMEOUT_MS          12000LL
-#define ESP_OPENCLAW_NODE_WS_PING_INTERVAL_SEC        5
-#define ESP_OPENCLAW_NODE_WS_PINGPONG_TIMEOUT_SEC     10
+#define ESP_OPENCLAW_NODE_WS_PING_INTERVAL_SEC        15
+#define ESP_OPENCLAW_NODE_WS_PINGPONG_TIMEOUT_SEC     30
 #define ESP_OPENCLAW_NODE_TASK_POLL_TICKS             pdMS_TO_TICKS(250)
 #define ESP_OPENCLAW_NODE_WORK_QUEUE_LENGTH           CONFIG_ESP_OPENCLAW_NODE_WORK_QUEUE_LENGTH
 #define ESP_OPENCLAW_NODE_TASK_STACK_SIZE             CONFIG_ESP_OPENCLAW_NODE_TASK_STACK_SIZE
@@ -197,12 +197,14 @@ struct esp_openclaw_node {
     size_t rx_reserved_capacity;
     bool rx_reserved_in_use;
     bool rx_reserved_release_pending;
+    bool ignore_chat_events;
     size_t rx_buffer_len; /* Complete message bytes, including the current partial frame. */
     size_t rx_frame_len;
     size_t rx_frame_received;
     uint8_t rx_frame_opcode;
     bool rx_message_started;
     bool rx_frame_fin;
+    bool rx_discard_message;
     esp_openclaw_node_connect_request_source_t active_connect_source;
     size_t capability_count;
     char *capabilities[ESP_OPENCLAW_NODE_MAX_CAPABILITIES];

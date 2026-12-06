@@ -307,6 +307,17 @@ esp_err_t esp_openclaw_node_reserve_receive_buffer(
     return ESP_OK;
 }
 
+void esp_openclaw_node_set_ignore_chat_events(
+    esp_openclaw_node_handle_t node, bool ignore)
+{
+    if (node == NULL) {
+        return;
+    }
+    esp_openclaw_node_lock_state(node);
+    node->ignore_chat_events = ignore;
+    esp_openclaw_node_unlock_state(node);
+}
+
 void esp_openclaw_node_clear_data_buffer_locked(esp_openclaw_node_handle_t node)
 {
     if (node->rx_buffer != NULL && node->rx_buffer == node->rx_reserved_buffer) {
@@ -321,6 +332,7 @@ void esp_openclaw_node_clear_data_buffer_locked(esp_openclaw_node_handle_t node)
     node->rx_frame_opcode = 0;
     node->rx_message_started = false;
     node->rx_frame_fin = false;
+    node->rx_discard_message = false;
 }
 
 void esp_openclaw_node_free_work_message_payload(esp_openclaw_node_work_message_t *message)

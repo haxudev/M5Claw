@@ -616,6 +616,15 @@ esp_err_t esp_openclaw_node_reserve_receive_buffer(
     esp_openclaw_node_handle_t node, size_t capacity);
 
 /**
+ * @brief Discard incoming "chat" broadcast events at the transport layer.
+ *
+ * Useful when the client receives final replies via a compact RPC response
+ * (e.g. esp.chat.send) so uncompacted chat broadcasts never consume RAM.
+ */
+void esp_openclaw_node_set_ignore_chat_events(
+    esp_openclaw_node_handle_t node, bool ignore);
+
+/**
  * @brief Send only if the specified connection is still ready.
  *
  * Capture the nonzero ID with esp_openclaw_node_get_connection_id(). A stale

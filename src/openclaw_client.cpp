@@ -246,6 +246,7 @@ esp_err_t handleDeviceStatus(esp_openclaw_node_handle_t, void*,
     doc["uptimeSec"] = millis() / 1000UL;
     doc["operatorConnected"] = (s_opState == OcConnState::CONNECTED);
     doc["voiceState"] = s_voiceState;
+    if (s_lastError[0]) doc["lastError"] = s_lastError;
     String out;
     serializeJson(doc, out);
     *out_payload_json = strdup(out.c_str());
@@ -359,8 +360,17 @@ void onNodeEvent(esp_openclaw_node_handle_t, esp_openclaw_node_event_t event,
         }
         postEvent(OcEventType::NODE_CONNECT_FAILED, false, 0, detail, msg);
     } else if (event == ESP_OPENCLAW_NODE_EVENT_DISCONNECTED) {
+        const auto* info = (const esp_openclaw_node_disconnected_event_t*)event_data;
         s_nodeState = OcConnState::DISCONNECTED;
-        Serial.println("[OPENCLAW] Node session DISCONNECTED");
+        if (info && info->reason != ESP_OPENCLAW_NODE_DISCONNECTED_REASON_REQUESTED) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "node:disconnected err=%d(%s)",
+                     (int)info->local_err, esp_err_to_name(info->local_err));
+            setLastError(msg);
+            Serial.printf("[OPENCLAW] Node session DISCONNECTED (%s)\n", msg);
+        } else {
+            Serial.println("[OPENCLAW] Node session DISCONNECTED");
+        }
         s_nodeRetryAtMs = millis() + s_nodeBackoffMs;
         postEvent(OcEventType::NODE_DISCONNECTED, false);
     }
@@ -392,8 +402,17 @@ void onOperatorEvent(esp_openclaw_node_handle_t, esp_openclaw_node_event_t event
         }
         postEvent(OcEventType::OP_CONNECT_FAILED, false, 0, detail, msg);
     } else if (event == ESP_OPENCLAW_NODE_EVENT_DISCONNECTED) {
+        const auto* info = (const esp_openclaw_node_disconnected_event_t*)event_data;
         s_opState = OcConnState::DISCONNECTED;
-        Serial.println("[OPENCLAW] Operator session DISCONNECTED");
+        if (info && info->reason != ESP_OPENCLAW_NODE_DISCONNECTED_REASON_REQUESTED) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "op:disconnected err=%d(%s)",
+                     (int)info->local_err, esp_err_to_name(info->local_err));
+            setLastError(msg);
+            Serial.printf("[OPENCLAW] Operator session DISCONNECTED (%s)\n", msg);
+        } else {
+            Serial.println("[OPENCLAW] Operator session DISCONNECTED");
+        }
         s_opRetryAtMs = millis() + s_opBackoffMs;
         postEvent(OcEventType::OP_DISCONNECTED, false);
     }
@@ -783,6 +802,8 @@ bool OpenClawClient::init() {
     for (const char* cap : opCaps) {
         esp_openclaw_node_register_capability(s_op, cap);
     }
+    esp_openclaw_node_set_ignore_chat_events(
+        s_op, CompactReply::isEspSession(Config::getSessionKey().c_str()));
 
     esp_openclaw_node_register_scope(s_op, "operator.read");
     esp_openclaw_node_register_scope(s_op, "operator.write");
@@ -1057,6 +1078,7 @@ bool OpenClawClient::sendChatMessage(const char* sessionKey, const char* message
         strlcpy(context->requestId, idempotencyKey, sizeof(context->requestId));
     }
     s_useCompactChat.store(compact);
+    esp_openclaw_node_set_ignore_chat_events(s_op, compact);
     JsonDocument doc;
     doc["sessionKey"] = key;
     doc["message"] = message;
@@ -1161,6 +1183,13 @@ bool OpenClawClient::prepareTtsAudioBuffers() {
 }
 
 size_t OpenClawClient::ttsAudioCapacity() { return s_ttsAudioCapacity; }
+bool OpenClawClient::isTtsAudioBusy(unsigned slot) {
+    if (slot >= M5CLAW_TTS_AUDIO_SLOTS || !s_ttsAudioMutex) return false;
+    xSemaphoreTake(s_ttsAudioMutex, portMAX_DELAY);
+    bool busy = s_ttsAudioBusy[slot];
+    xSemaphoreGive(s_ttsAudioMutex);
+    return busy;
+}
 bool OpenClawClient::readTtsAudio(unsigned slot, size_t offset, uint8_t* output, size_t length) {
     if (!s_ttsAudioMutex || !output) return false;
     xSemaphoreTake(s_ttsAudioMutex, portMAX_DELAY);

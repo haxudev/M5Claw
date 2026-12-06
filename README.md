@@ -210,7 +210,7 @@ compact RPC 解析器在同步回调期间直接借用接收帧中的 JSON paylo
 
 扬声器 DMA 按输出采样率至少保留约 64ms（默认 48kHz 时为 3072 帧），避免 SPIFFS 写入和擦除期间硬件输出队列耗尽；这部分 RAM 消耗也计入实时音频预算。
 
-合成和播放期间暂时关闭 Wi-Fi modem sleep，避免音频包等待 DTIM 唤醒；结束或中断后恢复原先的省电模式。
+合成和播放期间（以及录音、转写与思考等语音交互全程）暂时关闭 Wi-Fi modem sleep，避免音频包和心跳等待 DTIM 唤醒；回到空闲后恢复原先的省电模式。WebSocket 心跳与保活参数已与服务端协调（Ping 15s / Pong 超时 30s / TCP keepalive idle 15s），并将传输任务优先级提升至 `6`（`CONFIG_ESP_OPENCLAW_NODE_TRANSPORT_TASK_PRIORITY=6`）以优先响应 Pong 控制帧。传输层在 `compact_gateway_responses` 就绪后直接跳过设备不需要的大体积网关广播事件（如 `health`、`sessions.*` 等），并在非关键广播事件无法分配内存时安全丢弃而不主动断开 WebSocket；TTS 预取仅在目标音频槽空闲时发起，避免阻塞节点工作线程。
 
 完成日志中的 `feed_gaps` 记录 PCM 缓冲消耗间隔中超过 80ms 的额外供数停顿，`max_feed_gap_ms` 为最大额外停顿；这用于排查播放器断流，不包含合成音频自身的句间静音。
 

@@ -87,6 +87,7 @@ namespace OpenClawClient {
     void cancelTtsRequests();
     bool prepareTtsAudioBuffers();
     size_t ttsAudioCapacity();
+    bool isTtsAudioBusy(unsigned slot);
     bool readTtsAudio(unsigned slot, size_t offset, uint8_t* output, size_t length);
     void releaseTtsAudio(unsigned slot);
     void releaseTtsAudioBuffers();

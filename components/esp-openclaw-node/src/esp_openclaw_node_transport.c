@@ -61,6 +61,66 @@ static void enqueue_fatal_message_error(
     esp_openclaw_node_enqueue_work_message_from_callback(node, &message);
 }
 
+static bool extract_json_event_prefix(
+    const char *buf,
+    size_t len,
+    char *out_event,
+    size_t out_cap)
+{
+    if (buf == NULL || len < 16 || out_event == NULL || out_cap == 0) {
+        return false;
+    }
+    size_t scan = len < 256 ? len : 256;
+    const char *p = NULL;
+    for (size_t i = 0; i + 6 <= scan; ++i) {
+        if (memcmp(buf + i, "\"type\"", 6) == 0) {
+            p = buf + i + 6;
+            break;
+        }
+    }
+    if (p == NULL) {
+        return false;
+    }
+    while ((size_t)(p - buf) < scan && (*p == ' ' || *p == ':' || *p == '\t')) {
+        ++p;
+    }
+    if ((size_t)(p - buf) + 7 > scan || memcmp(p, "\"event\"", 7) != 0) {
+        return false;
+    }
+    out_event[0] = '\0';
+    const char *e = NULL;
+    for (size_t i = 0; i + 7 <= scan; ++i) {
+        if (memcmp(buf + i, "\"event\"", 7) == 0) {
+            e = buf + i + 7;
+            break;
+        }
+    }
+    if (e == NULL) {
+        return true;
+    }
+    while ((size_t)(e - buf) < scan && (*e == ' ' || *e == ':' || *e == '\t')) {
+        ++e;
+    }
+    if ((size_t)(e - buf) >= scan || *e != '"') {
+        return true;
+    }
+    ++e;
+    size_t n = 0;
+    while ((size_t)(e - buf) < scan && *e != '"' && *e != '\\' && n + 1 < out_cap) {
+        out_event[n++] = *e++;
+    }
+    out_event[n] = '\0';
+    return true;
+}
+
+static bool is_required_compact_event(const char *event_name)
+{
+    return strcmp(event_name, "connect.challenge") == 0 ||
+           strcmp(event_name, "node.invoke.request") == 0 ||
+           strcmp(event_name, "talk.event") == 0 ||
+           strcmp(event_name, "chat") == 0;
+}
+
 static void log_receive_failure(esp_openclaw_node_handle_t node,
     const esp_websocket_event_data_t *data, size_t requested, esp_err_t error)
 {
@@ -196,7 +256,7 @@ esp_err_t esp_openclaw_node_start_transport_for_active_source(
         .ping_interval_sec = ESP_OPENCLAW_NODE_WS_PING_INTERVAL_SEC,
         .pingpong_timeout_sec = ESP_OPENCLAW_NODE_WS_PINGPONG_TIMEOUT_SEC,
         .keep_alive_enable = true,
-        .keep_alive_idle = 5,
+        .keep_alive_idle = 15,
         .keep_alive_interval = 5,
         .keep_alive_count = 3,
         .task_prio = ESP_OPENCLAW_NODE_TRANSPORT_TASK_PRIORITY,
@@ -450,6 +510,9 @@ static void websocket_event_handler(
              * frame begins a message and each CONTINUATION frame extends it.
              * An empty first notification leaves offset zero on the next
              * notification; the active frame then uses validation below. */
+            char event_name[48] = {0};
+            bool is_event = false;
+            bool droppable_event = false;
             if (node->rx_frame_received != 0 || data->payload_len < 0 ||
                 data->data_len < 0) {
                 malformed = true;
@@ -459,51 +522,97 @@ static void websocket_event_handler(
                 } else {
                     esp_openclaw_node_clear_data_buffer_locked(node);
                     node->rx_message_started = true;
+                    is_event = data->data_len > 0 && data->data_ptr != NULL &&
+                        extract_json_event_prefix(
+                            data->data_ptr, (size_t)data->data_len,
+                            event_name, sizeof(event_name));
+                    if (is_event &&
+                        strcmp(event_name, "connect.challenge") != 0 &&
+                        strcmp(event_name, "node.invoke.request") != 0) {
+                        droppable_event = true;
+                        bool skip_chat = strcmp(event_name, "chat") == 0 &&
+                            (node->ignore_chat_events || node->rx_reserved_buffer != NULL);
+                        if (node->config.compact_gateway_responses &&
+                            node->state == ESP_OPENCLAW_NODE_INTERNAL_READY &&
+                            event_name[0] != '\0' &&
+                            (!is_required_compact_event(event_name) || skip_chat)) {
+                            node->rx_discard_message = true;
+                        }
+                    }
                 }
             } else if (!node->rx_message_started) {
                 malformed = true;
             }
 
-            if (!malformed &&
-                (size_t)data->payload_len >
-                    ESP_OPENCLAW_NODE_MAX_INBOUND_MESSAGE_SIZE - node->rx_buffer_len) {
-                oversized = true;
-            }
-            if (!malformed && !oversized) {
-                size_t capacity = node->rx_buffer_len + (size_t)data->payload_len + 1U;
-                char *grown;
-                if (node->rx_buffer != NULL && node->rx_buffer == node->rx_reserved_buffer) {
-                    grown = node->rx_buffer;
-                    if (capacity > node->rx_reserved_capacity) {
-                        grown = malloc(capacity);
-                        if (grown != NULL) {
-                            memcpy(grown, node->rx_buffer, node->rx_buffer_len);
-                            esp_openclaw_node_release_receive_buffer_locked(node);
-                        }
-                    }
-                } else if (node->rx_buffer == NULL && capacity > 2048 &&
-                           node->rx_reserved_buffer != NULL && !node->rx_reserved_in_use &&
-                           !node->rx_reserved_release_pending &&
-                           capacity <= node->rx_reserved_capacity) {
-                    grown = node->rx_reserved_buffer;
-                    node->rx_reserved_in_use = true;
-                } else {
-                    grown = realloc(node->rx_buffer, capacity);
-                }
-                if (grown == NULL) {
-                    log_receive_failure(node, data, capacity, ESP_ERR_NO_MEM);
-                    esp_openclaw_node_clear_data_buffer_locked(node);
-                    esp_openclaw_node_unlock_state(node);
-                    enqueue_fatal_message_error(node, transport_ctx->transport_id,
-                        ESP_ERR_NO_MEM, "failed growing inbound message buffer");
-                    break;
-                }
-                node->rx_buffer = grown;
-                node->rx_buffer[node->rx_buffer_len] = '\0';
+            if (!malformed && node->rx_discard_message) {
                 node->rx_frame_len = (size_t)data->payload_len;
                 node->rx_frame_received = 0;
                 node->rx_frame_opcode = data->op_code;
                 node->rx_frame_fin = data->fin;
+            } else {
+                if (!malformed &&
+                    (size_t)data->payload_len >
+                        ESP_OPENCLAW_NODE_MAX_INBOUND_MESSAGE_SIZE - node->rx_buffer_len) {
+                    oversized = true;
+                }
+                if (!malformed && !oversized) {
+                    size_t capacity = node->rx_buffer_len + (size_t)data->payload_len + 1U;
+                    char *grown;
+                    if (node->rx_buffer != NULL && node->rx_buffer == node->rx_reserved_buffer) {
+                        grown = node->rx_buffer;
+                        if (capacity > node->rx_reserved_capacity) {
+                            grown = malloc(capacity);
+                            if (grown != NULL) {
+                                memcpy(grown, node->rx_buffer, node->rx_buffer_len);
+                                esp_openclaw_node_release_receive_buffer_locked(node);
+                            }
+                        }
+                    } else if (node->rx_buffer == NULL && !is_event && capacity > 2048 &&
+                               node->rx_reserved_buffer != NULL && !node->rx_reserved_in_use &&
+                               !node->rx_reserved_release_pending &&
+                               capacity <= node->rx_reserved_capacity) {
+                        grown = node->rx_reserved_buffer;
+                        node->rx_reserved_in_use = true;
+                    } else {
+                        grown = realloc(node->rx_buffer, capacity);
+                    }
+                    if (grown == NULL) {
+                        if (droppable_event) {
+                            ESP_LOGW(ESP_OPENCLAW_NODE_TAG,
+                                "dropping unallocatable event=%s payload=%d",
+                                event_name[0] ? event_name : "unknown", data->payload_len);
+                            node->rx_discard_message = true;
+                            node->rx_frame_len = (size_t)data->payload_len;
+                            node->rx_frame_received = 0;
+                            node->rx_frame_opcode = data->op_code;
+                            node->rx_frame_fin = data->fin;
+                        } else {
+                            log_receive_failure(node, data, capacity, ESP_ERR_NO_MEM);
+                            esp_openclaw_node_clear_data_buffer_locked(node);
+                            esp_openclaw_node_unlock_state(node);
+                            enqueue_fatal_message_error(node, transport_ctx->transport_id,
+                                ESP_ERR_NO_MEM, "failed growing inbound message buffer");
+                            break;
+                        }
+                    } else {
+                        node->rx_buffer = grown;
+                        node->rx_buffer[node->rx_buffer_len] = '\0';
+                        node->rx_frame_len = (size_t)data->payload_len;
+                        node->rx_frame_received = 0;
+                        node->rx_frame_opcode = data->op_code;
+                        node->rx_frame_fin = data->fin;
+                    }
+                } else if (oversized && droppable_event) {
+                    ESP_LOGW(ESP_OPENCLAW_NODE_TAG,
+                        "dropping oversized event=%s payload=%d",
+                        event_name[0] ? event_name : "unknown", data->payload_len);
+                    oversized = false;
+                    node->rx_discard_message = true;
+                    node->rx_frame_len = (size_t)data->payload_len;
+                    node->rx_frame_received = 0;
+                    node->rx_frame_opcode = data->op_code;
+                    node->rx_frame_fin = data->fin;
+                }
             }
         } else if (data->payload_offset < 0 || data->payload_len < 0 ||
                    data->data_len < 0 || !node->rx_message_started ||
@@ -534,15 +643,17 @@ static void websocket_event_handler(
             break;
         }
 
-        if (data->data_len > 0) {
-            memcpy(
-                node->rx_buffer + node->rx_buffer_len,
-                data->data_ptr,
-                (size_t)data->data_len);
+        if (!node->rx_discard_message) {
+            if (data->data_len > 0) {
+                memcpy(
+                    node->rx_buffer + node->rx_buffer_len,
+                    data->data_ptr,
+                    (size_t)data->data_len);
+            }
+            node->rx_buffer_len += (size_t)data->data_len;
+            node->rx_buffer[node->rx_buffer_len] = '\0';
         }
-        node->rx_buffer_len += (size_t)data->data_len;
         node->rx_frame_received += (size_t)data->data_len;
-        node->rx_buffer[node->rx_buffer_len] = '\0';
 
         if (node->rx_frame_received == node->rx_frame_len) {
             bool message_complete = node->rx_frame_fin;
@@ -552,16 +663,21 @@ static void websocket_event_handler(
             node->rx_frame_fin = false;
             if (message_complete) {
                 node->rx_message_started = false;
-            esp_openclaw_node_work_message_t message = {
-                .type = ESP_OPENCLAW_NODE_WORK_MSG_DATA,
-                .transport_id = transport_ctx->transport_id,
-                .text = node->rx_buffer,
-                .text_owner = node->rx_buffer == node->rx_reserved_buffer ? node : NULL,
-            };
-            node->rx_buffer = NULL;
-            node->rx_buffer_len = 0;
-            esp_openclaw_node_unlock_state(node);
-            esp_openclaw_node_enqueue_work_message_from_callback(node, &message);
+                if (node->rx_discard_message) {
+                    node->rx_discard_message = false;
+                    esp_openclaw_node_unlock_state(node);
+                    break;
+                }
+                esp_openclaw_node_work_message_t message = {
+                    .type = ESP_OPENCLAW_NODE_WORK_MSG_DATA,
+                    .transport_id = transport_ctx->transport_id,
+                    .text = node->rx_buffer,
+                    .text_owner = node->rx_buffer == node->rx_reserved_buffer ? node : NULL,
+                };
+                node->rx_buffer = NULL;
+                node->rx_buffer_len = 0;
+                esp_openclaw_node_unlock_state(node);
+                esp_openclaw_node_enqueue_work_message_from_callback(node, &message);
                 break;
             }
         }

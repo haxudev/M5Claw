@@ -133,24 +133,25 @@ void onPlayBufferReleased(void*, const void* data, uint8_t channel) {
 }
 
 void setState(VoiceState next) {
-    bool audioNetworkActive = next == VoiceState::TTS_FETCHING || next == VoiceState::TTS_PLAYING;
-    if (audioNetworkActive && s_state != VoiceState::TTS_FETCHING &&
+    bool voiceActive = next != VoiceState::IDLE;
+    bool ttsActive = next == VoiceState::TTS_FETCHING || next == VoiceState::TTS_PLAYING;
+    if (ttsActive && s_state != VoiceState::TTS_FETCHING &&
         s_state != VoiceState::TTS_PLAYING) {
         // Let the final chat callback return its JSON/frame storage before sizing TTS.
         s_ttsLastResponseMs = millis();
     }
-    if (audioNetworkActive && !s_ttsLowLatencyWifi) {
+    if (voiceActive && !s_ttsLowLatencyWifi) {
         esp_err_t err = esp_wifi_get_ps(&s_savedWifiPowerMode);
         if (err == ESP_OK) err = esp_wifi_set_ps(WIFI_PS_NONE);
         if (err == ESP_OK) {
             s_ttsLowLatencyWifi = true;
         } else {
-            Serial.printf("[TTS] Cannot enable low-latency WiFi: %s\n", esp_err_to_name(err));
+            Serial.printf("[VOICE] Cannot enable low-latency WiFi: %s\n", esp_err_to_name(err));
         }
-    } else if (!audioNetworkActive && s_ttsLowLatencyWifi) {
+    } else if (!voiceActive && s_ttsLowLatencyWifi) {
         esp_err_t err = esp_wifi_set_ps(s_savedWifiPowerMode);
         if (err != ESP_OK) {
-            Serial.printf("[TTS] Cannot restore WiFi power mode: %s\n", esp_err_to_name(err));
+            Serial.printf("[VOICE] Cannot restore WiFi power mode: %s\n", esp_err_to_name(err));
         }
         s_ttsLowLatencyWifi = false;
     }
@@ -316,6 +317,7 @@ void fetchNextTtsChunk() {
     if (s_ttsFetchPending || millis() - s_ttsLastResponseMs < 40) return;
     if (!s_ttsPoolCapacity && millis() - s_stateEnterMs < 200) return;
     if (s_ttsReadOffset < s_ttsTextBytes) {
+        if (s_ttsReadyCount >= M5CLAW_TTS_AUDIO_SLOTS || OpenClawClient::isTtsAudioBusy(s_ttsWriteSlot)) return;
         if (!OpenClawClient::prepareTtsAudioBuffers()) {
             if (!s_ttsPoolCapacity && millis() - s_stateEnterMs < 1500) {
                 s_ttsLastResponseMs = millis();
